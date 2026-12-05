@@ -91,10 +91,18 @@ export function SearchResultCard({ memory, onClick }) {
 
         {memory.snippet && (
           <div className='mb-4 p-3 bg-stone-50 border border-stone-100 rounded-md'>
-            <p
-              className='text-xs text-stone-700 italic line-clamp-2'
-              dangerouslySetInnerHTML={{ __html: memory.snippet }}
-            />
+            <p className='text-xs text-stone-700 italic line-clamp-2'>
+              {memory.snippet
+                .split(/(<mark>|<\/mark>)/gi)
+                .map((part, index, parts) =>
+                  index % 4 === 2 &&
+                  parts[index - 1]?.toLowerCase() === '<mark>' ? (
+                    <mark key={index}>{part}</mark>
+                  ) : /^<\/?mark>$/i.test(part) ? null : (
+                    part
+                  )
+                )}
+            </p>
           </div>
         )}
 

@@ -74,7 +74,9 @@ class SearchService:
 
         # Execute RPC
         try:
-            res = supabase.rpc("lexical_search_memories", rpc_params).execute()
+            res = await asyncio.to_thread(
+                lambda: supabase.rpc("lexical_search_memories", rpc_params).execute()
+            )
         except Exception as e:
             logger.warning(
                 f"Lexical search RPC unavailable, degrading to empty results: {e}"
@@ -153,16 +155,18 @@ class SearchService:
             raise RuntimeError("Failed to vectorize query.") from e
 
         # Query ChromaDB
-        where_clause = {"user_id": user_id}
+        conditions = [{"user_id": user_id}]
         if content_type:
-            where_clause["content_type"] = content_type
+            conditions.append({"content_type": content_type})
         if plate_id:
-            where_clause["plate_id"] = plate_id
+            conditions.append({"plate_id": plate_id})
+        where_clause = conditions[0] if len(conditions) == 1 else {"$and": conditions}
 
         try:
-            results = embedding_service.collection.query(
+            results = await asyncio.to_thread(
+                embedding_service.collection.query,
                 query_embeddings=[query_vector],
-                n_results=25,
+                n_results=max(30, offset + limit),
                 where=where_clause,
                 include=["metadatas", "distances"],
             )
@@ -190,13 +194,18 @@ class SearchService:
 
         # Hydrate from Supabase
         try:
-            query = supabase.table("user_memories").select("*").in_("id", filtered_ids)
+            query = (
+                supabase.table("user_memories")
+                .select("*")
+                .eq("user_id", user_id)
+                .in_("id", filtered_ids)
+            )
             if date_from:
                 query = query.gte("created_at", date_from)
             if date_to:
                 query = query.lte("created_at", date_to)
 
-            db_res = query.execute()
+            db_res = await asyncio.to_thread(query.execute)
         except Exception as e:
             logger.error(f"Failed to fetch memories from Supabase: {e}")
             raise RuntimeError("Failed to fetch memories.") from e
@@ -276,7 +285,7 @@ class SearchService:
         lexical_task = self.lexical_search(
             user_id,
             q,
-            30,
+            max(30, offset + limit),
             0,
             content_type,
             plate_id,
@@ -284,7 +293,14 @@ class SearchService:
             date_to,
         )
         semantic_task = self.semantic_search(
-            user_id, q, 30, 0, content_type, plate_id, date_from, date_to
+            user_id,
+            q,
+            max(30, offset + limit),
+            0,
+            content_type,
+            plate_id,
+            date_from,
+            date_to,
         )
 
         results = await asyncio.gather(
@@ -336,7 +352,7 @@ class SearchService:
             final_cards.append(card)
 
         paginated_cards = final_cards[offset : offset + limit]
-        total_count = max(lexical_total, semantic_total)
+        total_count = max(len(final_cards), lexical_total, semantic_total)
 
         await cache_service.set(
             cache_key,

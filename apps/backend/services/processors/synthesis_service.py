@@ -127,7 +127,7 @@ HASHTAGS: {hashtags}
             "Synthesis failed completely. Falling back to error schema. "
             f"Last error: {last_error}"
         )
-        return self._get_fallback_schema()
+        raise RuntimeError("AI returned an invalid memory summary") from last_error
 
     async def _call_gemini(self, prompt: str) -> str:
         loop = asyncio.get_event_loop()

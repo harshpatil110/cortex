@@ -17,4 +17,5 @@ async def test():
         print(c)
 
 
-asyncio.run(test())
+if __name__ == "__main__":
+    asyncio.run(test())

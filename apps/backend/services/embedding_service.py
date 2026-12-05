@@ -50,7 +50,7 @@ class EmbeddingService:
 
     async def upsert_memory(
         self, memory_id: str, embedding_text: str, metadata: dict
-    ) -> list[float]:
+    ) -> list[float] | None:
         """Inserts or updates a vector in ChromaDB with fault-tolerance."""
         # Note: Importing supabase inside the function to avoid circular imports if any
         from utils.supabase_client import get_supabase_client
@@ -114,7 +114,7 @@ class EmbeddingService:
                                 f"{inner_e}"
                             )
 
-    def query_similar(
+    async def query_similar(
         self, text: str, user_id: str, n: int = 20, filters: dict | None = None
     ) -> list[dict]:
         """Queries the collection with mandatory multi-tenant isolation (user_id)."""
@@ -123,17 +123,15 @@ class EmbeddingService:
                 "user_id is mandatory for querying to enforce data isolation."
             )
 
-        # Synchronous wrapper for embed_text just for querying
-        # since it's typically called from sync context or we can run an event loop
-        loop = asyncio.get_event_loop()
-        embedding = loop.run_until_complete(self.embed_text(text))
+        embedding = await self.embed_text(text)
 
         where_clause: dict[str, Any] = {"user_id": user_id}
 
         if filters:
             where_clause = {"$and": [{"user_id": user_id}, filters]}
 
-        results = self.collection.query(
+        results = await asyncio.to_thread(
+            self.collection.query,
             query_embeddings=[embedding],
             n_results=n,
             where=where_clause,  # type: ignore
@@ -177,7 +175,7 @@ class EmbeddingService:
                         "id": results["ids"][i],
                         "embedding": (
                             results["embeddings"][i]
-                            if results.get("embeddings")
+                            if results.get("embeddings") is not None
                             else None
                         ),
                         "document": (

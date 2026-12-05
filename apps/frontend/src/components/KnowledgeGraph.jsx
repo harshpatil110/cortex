@@ -12,13 +12,12 @@ export function KnowledgeGraph({ nodes, edges, onNodeClick }) {
   })
 
   useEffect(() => {
+    const svg = d3.select(svgRef.current)
+    svg.selectAll('*').remove()
     if (!nodes || nodes.length === 0) return
 
     const width = containerRef.current.clientWidth || 800
     const height = containerRef.current.clientHeight || 600
-
-    const svg = d3.select(svgRef.current)
-    svg.selectAll('*').remove()
 
     svg.attr('width', width).attr('height', height)
 
@@ -151,6 +150,7 @@ export function KnowledgeGraph({ nodes, edges, onNodeClick }) {
 
     return () => {
       simulation.stop()
+      svg.on('.zoom', null)
     }
   }, [nodes, edges, onNodeClick])
 

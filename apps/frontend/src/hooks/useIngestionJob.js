@@ -1,10 +1,17 @@
-import { useState, useCallback, useRef } from 'react'
+import { useState, useCallback, useRef, useEffect } from 'react'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
 
 export function useIngestionJob() {
   const [jobs, setJobs] = useState(new Map())
   const sourcesRef = useRef(new Map())
+  useEffect(() => {
+    const sources = sourcesRef.current
+    return () => {
+      sources.forEach((source) => source.close())
+      sources.clear()
+    }
+  }, [])
 
   const updateJob = useCallback((jobId, updates) => {
     setJobs((prev) => {

@@ -103,7 +103,7 @@ class ClusteringService:
 
             valid_embeddings = []
             for doc in docs:
-                if doc.get("embedding"):
+                if doc.get("embedding") is not None:
                     valid_embeddings.append(doc["embedding"])
 
             if not valid_embeddings:

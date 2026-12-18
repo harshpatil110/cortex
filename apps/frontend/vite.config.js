@@ -7,9 +7,9 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        manualChunks: {
-          react: ['react', 'react-dom'],
-          d3: ['d3'],
+        manualChunks(id) {
+          if (/node_modules[\\/](react|react-dom)[\\/]/.test(id)) return 'react'
+          if (/node_modules[\\/]d3/.test(id)) return 'd3'
         },
       },
     },

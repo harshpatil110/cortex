@@ -7,9 +7,7 @@ export function SyllabusStep({ step, syllabusId, onClick }) {
 
   useEffect(() => {
     const saved = localStorage.getItem(storageKey)
-    if (saved === 'true') {
-      setIsCompleted(true)
-    }
+    setIsCompleted(saved === 'true')
   }, [storageKey])
 
   const toggleComplete = (e) => {
@@ -24,6 +22,8 @@ export function SyllabusStep({ step, syllabusId, onClick }) {
       {/* Timeline Node */}
       <button
         onClick={toggleComplete}
+        aria-label={`Mark step ${step.order} ${isCompleted ? 'incomplete' : 'complete'}`}
+        aria-pressed={isCompleted}
         className='absolute left-[-13px] top-12 bg-[#F7F5F0] z-10 text-stone-300 hover:text-stone-900 transition-colors'
       >
         {isCompleted ? (

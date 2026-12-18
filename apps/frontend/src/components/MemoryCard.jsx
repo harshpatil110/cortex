@@ -43,18 +43,31 @@ export function MemoryCard({
   try {
     const d = created_at ? new Date(created_at) : new Date()
     timeAgo = formatDistanceToNow(d, { addSuffix: true })
-  } catch (e) {
+  } catch {
     timeAgo = 'Recently'
   }
 
   return (
     <div
-      className={`flex flex-col bg-white border rounded-lg overflow-hidden transition-all group shadow-none ${isSelectionMode ? 'cursor-pointer' : ''} ${isSelected ? 'border-stone-900 ring-1 ring-stone-900' : 'border-stone-200 hover:border-stone-300'}`}
+      role='button'
+      tabIndex={0}
+      aria-label={`${isSelectionMode ? 'Select' : 'Open'} ${title}`}
+      aria-pressed={isSelectionMode ? isSelected : undefined}
+      className={`flex flex-col bg-white border rounded-lg overflow-hidden transition-all group shadow-none cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400 ${isSelected ? 'border-stone-900 ring-1 ring-stone-900' : 'border-stone-200 hover:border-stone-300'}`}
       onClick={() => {
         if (isSelectionMode && onToggleSelect) {
           onToggleSelect()
         } else if (!isSelectionMode && onClick) {
           onClick()
+        }
+      }}
+      onKeyDown={(event) => {
+        if (
+          event.target === event.currentTarget &&
+          (event.key === 'Enter' || event.key === ' ')
+        ) {
+          event.preventDefault()
+          event.currentTarget.click()
         }
       }}
     >
@@ -66,6 +79,8 @@ export function MemoryCard({
               type='checkbox'
               checked={isSelected}
               readOnly
+              tabIndex={-1}
+              aria-hidden='true'
               className='w-4 h-4 rounded border-stone-300 text-stone-900 focus:ring-stone-500 pointer-events-none'
             />
           </div>
@@ -95,6 +110,8 @@ export function MemoryCard({
               href={source_url}
               target='_blank'
               rel='noopener noreferrer'
+              aria-label={`Open original source for ${title}`}
+              onClick={(event) => event.stopPropagation()}
               className='absolute top-3 right-3 bg-white/90 backdrop-blur-sm p-1.5 rounded-sm shadow-sm hover:bg-white transition-colors'
             >
               <ExternalLink className='w-4 h-4 text-[#E1306C]' />

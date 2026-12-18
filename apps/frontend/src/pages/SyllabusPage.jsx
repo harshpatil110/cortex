@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { Link, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import { SyllabusStep } from '../components/SyllabusStep'
@@ -13,11 +13,9 @@ export function SyllabusPage() {
   const { data, isLoading, isError } = useQuery({
     queryKey: ['syllabus', id],
     queryFn: async () => {
-      const res = await api.get(`/api/syllabus/${id}`)
+      const res = await api.get(id ? `/api/syllabus/${id}` : '/api/syllabus')
       return res.data.data
     },
-    // Don't fire the request when no id is in the URL (e.g. bare /syllabus).
-    enabled: !!id,
   })
 
   const { data: activeMemory } = useQuery({
@@ -42,6 +40,34 @@ export function SyllabusPage() {
     return (
       <div className='flex items-center justify-center h-[calc(100vh-64px)] bg-[#F7F5F0] text-stone-500'>
         Syllabus not found.
+      </div>
+    )
+  }
+
+  if (!id) {
+    return (
+      <div className='space-y-6'>
+        <h1 className='text-3xl font-display font-bold text-stone-900'>
+          Learning Paths
+        </h1>
+        {data.length === 0 ? (
+          <p className='text-stone-500'>
+            Select memories on your dashboard to generate a learning path.
+          </p>
+        ) : (
+          <div className='grid gap-4'>
+            {data.map((path) => (
+              <Link
+                key={path.id}
+                to={`/syllabus/${path.id}`}
+                className='block bg-white border border-stone-200 p-5 rounded-lg hover:border-stone-400'
+              >
+                <h2 className='font-display font-bold text-lg'>{path.title}</h2>
+                <p className='text-sm text-stone-500'>{path.topic_context}</p>
+              </Link>
+            ))}
+          </div>
+        )}
       </div>
     )
   }

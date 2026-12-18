@@ -10,10 +10,20 @@ export function CodeBlock({ code, language = 'javascript' }) {
     Prism.highlightAll()
   }, [code, language])
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(code)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+  const [copyError, setCopyError] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 2000)
+    return () => clearTimeout(timer)
+  }, [copied])
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(code)
+      setCopied(true)
+      setCopyError(false)
+    } catch {
+      setCopyError(true)
+    }
   }
 
   return (
@@ -34,6 +44,11 @@ export function CodeBlock({ code, language = 'javascript' }) {
           )}
         </button>
       </div>
+      {copyError && (
+        <p role='status' className='px-4 text-xs text-stone-600'>
+          Copy unavailable. Select the code to copy it manually.
+        </p>
+      )}
       <div className='p-4 overflow-x-auto'>
         <pre className={`language-${language} m-0 p-0 bg-transparent`}>
           <code

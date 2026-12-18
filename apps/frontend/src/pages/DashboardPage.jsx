@@ -47,7 +47,11 @@ function EmptyState() {
         Start building your personal AI knowledge graph by adding links,
         uploading PDFs, or capturing reels.
       </p>
-      <Button>Add your first memory</Button>
+      <Button
+        onClick={() => window.dispatchEvent(new Event('cortex:add-content'))}
+      >
+        Add your first memory
+      </Button>
     </div>
   )
 }
@@ -130,7 +134,7 @@ export function DashboardPage() {
       )}
 
       {/* Filters Row */}
-      <div className='flex items-center gap-6 border-b border-stone-200'>
+      <div className='flex items-center gap-6 overflow-x-auto border-b border-stone-200'>
         {FILTERS.map((filter) => (
           <button
             key={filter}
@@ -150,6 +154,10 @@ export function DashboardPage() {
       <div className='grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6'>
         {status === 'pending' ? (
           Array.from({ length: 6 }).map((_, i) => <SkeletonCard key={i} />)
+        ) : status === 'error' ? (
+          <p role='alert' className='col-span-full text-stone-600'>
+            Unable to load memories. Check your connection and try again.
+          </p>
         ) : items.length === 0 ? (
           <EmptyState />
         ) : (

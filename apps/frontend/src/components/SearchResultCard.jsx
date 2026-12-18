@@ -26,8 +26,20 @@ export function SearchResultCard({ memory, onClick }) {
 
   return (
     <div
-      className='flex w-full bg-white border border-stone-200 rounded-lg overflow-hidden shadow-none hover:shadow-sm transition-shadow cursor-pointer'
+      role='button'
+      tabIndex={0}
+      aria-label={`Open ${memory.title || 'memory'}`}
+      className='flex w-full bg-white border border-stone-200 rounded-lg overflow-hidden shadow-none hover:shadow-sm transition-shadow cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400'
       onClick={onClick}
+      onKeyDown={(event) => {
+        if (
+          event.target === event.currentTarget &&
+          (event.key === 'Enter' || event.key === ' ')
+        ) {
+          event.preventDefault()
+          onClick()
+        }
+      }}
     >
       {/* Left Side: Thumbnail */}
       {memory.thumbnail_url && (
@@ -43,6 +55,7 @@ export function SearchResultCard({ memory, onClick }) {
               href={memory.source_url}
               target='_blank'
               rel='noopener noreferrer'
+              onClick={(event) => event.stopPropagation()}
               className='absolute top-2 right-2 p-1.5 bg-black/60 rounded-full text-white hover:bg-black transition-colors'
               title='Open original Reel link'
             >

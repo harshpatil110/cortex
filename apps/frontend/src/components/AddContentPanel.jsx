@@ -30,6 +30,7 @@ const STAGES = [
   { key: 'AUDIO_EXTRACT', label: 'Extracting Audio' },
   { key: 'TRANSCRIBING', label: 'Transcribing' },
   { key: 'OCR_FRAMES', label: 'OCR Processing' },
+  { key: 'OCR_IMAGE', label: 'Reading Image' },
   { key: 'PDF_EXTRACT', label: 'Extracting PDF' },
   { key: 'SYNTHESIZING', label: 'AI Synthesis' },
   { key: 'EMBEDDING', label: 'Embedding' },
@@ -129,6 +130,11 @@ export function AddContentPanel() {
   const [toastError, setToastError] = useState(null)
   const [lastPayload, setLastPayload] = useState(null)
   const queryClient = useQueryClient()
+  useEffect(() => {
+    const showPanel = () => setOpen(true)
+    window.addEventListener('cortex:add-content', showPanel)
+    return () => window.removeEventListener('cortex:add-content', showPanel)
+  }, [])
 
   const { jobs, activeCount, openJobStream, closeJobStream } = useIngestionJob()
 
@@ -251,6 +257,9 @@ export function AddContentPanel() {
     const lastJob = allJobs[allJobs.length - 1]
     if (lastJob?.status === 'COMPLETE') {
       queryClient.invalidateQueries({ queryKey: ['memories'] })
+      queryClient.invalidateQueries({ queryKey: ['plates'] })
+      queryClient.invalidateQueries({ queryKey: ['search'] })
+      queryClient.invalidateQueries({ queryKey: ['graphData'] })
       const timer = setTimeout(() => {
         closeJobStream(lastJob.id)
       }, 1500)
@@ -274,6 +283,7 @@ export function AddContentPanel() {
       {/* FAB */}
       <button
         onClick={() => setOpen(true)}
+        aria-label='Add content'
         className='fixed bottom-8 right-8 z-40 w-14 h-14 bg-stone-900 text-white rounded-lg shadow-sm hover:bg-stone-700 transition-colors flex items-center justify-center'
       >
         <Plus className='w-6 h-6' />
@@ -301,6 +311,7 @@ export function AddContentPanel() {
           </h2>
           <button
             onClick={() => setOpen(false)}
+            aria-label='Close add content'
             className='text-stone-400 hover:text-stone-900 transition-colors'
           >
             <X className='w-5 h-5' />

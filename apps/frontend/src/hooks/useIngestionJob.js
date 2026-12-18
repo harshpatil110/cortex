@@ -65,7 +65,7 @@ export function useIngestionJob() {
               currentStage: current_stage,
             })
           }
-        } catch (e) {
+        } catch {
           // Non-JSON heartbeat, ignore
         }
       }

@@ -1,139 +1,99 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
 
 export function useChat() {
   const [messages, setMessages] = useState([])
   const [isStreaming, setIsStreaming] = useState(false)
+  const controllerRef = useRef(null)
+  useEffect(() => () => controllerRef.current?.abort(), [])
 
   const sendMessage = async (content) => {
-    if (!content.trim() || isStreaming) return
-
-    const userMessage = { id: Date.now().toString(), role: 'user', content }
-    setMessages((prev) => [...prev, userMessage])
-
-    const assistantId = (Date.now() + 1).toString()
+    if (!content.trim() || controllerRef.current) return
+    const controller = new AbortController()
+    controllerRef.current = controller
+    const assistantId = crypto.randomUUID()
+    const history = messages.map(({ role, content }) => ({ role, content }))
     setMessages((prev) => [
       ...prev,
+      { id: crypto.randomUUID(), role: 'user', content },
       { id: assistantId, role: 'assistant', content: '', sources: [] },
     ])
-
     setIsStreaming(true)
-
+    const update = (transform) =>
+      setMessages((prev) =>
+        prev.map((message) =>
+          message.id === assistantId ? transform(message) : message
+        )
+      )
+    let reader
     try {
-      const headers = { 'Content-Type': 'application/json' }
-
-      // Convert messages to history format required by backend.
-      // Prior turns only — the current question is sent separately as user_message
-      // so the backend does not append it twice.
-      const history = messages.map((m) => ({
-        role: m.role,
-        content: m.content,
-      }))
-
       const response = await fetch(`${API_BASE}/api/chat`, {
         method: 'POST',
-        headers,
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ messages: history, user_message: content }),
+        signal: controller.signal,
       })
-
-      if (!response.ok) {
-        let detail = ''
-        try {
-          detail = (await response.json()).detail || ''
-        } catch {
-          // Non-JSON error body; leave detail empty
-        }
-        throw new Error(`Request failed: ${response.status} ${detail}`.trim())
-      }
-
-      if (!response.body) throw new Error('ReadableStream not supported')
-
-      const reader = response.body.getReader()
-      const decoder = new TextDecoder('utf-8')
-      let done = false
+      if (!response.ok)
+        throw new Error('Unable to get a response. Please try again.')
+      if (!response.body)
+        throw new Error('Streaming is unavailable in this browser.')
+      reader = response.body.getReader()
+      const decoder = new TextDecoder()
       let buffer = ''
-
-      while (!done) {
-        const { value, done: readerDone } = await reader.read()
-        if (readerDone) {
-          done = true
-          break
+      let finished = false
+      const handleLine = (line) => {
+        if (!line.startsWith('data:')) return
+        const payload = line.slice(5).trim()
+        if (payload === '[DONE]') {
+          finished = true
+          return
         }
-
-        if (value) {
-          buffer += decoder.decode(value, { stream: true })
-          const lines = buffer.split('\n')
-          // The last element is either an empty string (if buffer ends with \n)
-          // or an incomplete line. Pop it back to buffer.
-          buffer = lines.pop() || ''
-
-          for (const line of lines) {
-            if (line.trim() === '') continue
-            if (line.startsWith('data: ')) {
-              const dataStr = line.slice(6).trim()
-              if (dataStr === '[DONE]') {
-                done = true
-                break
-              }
-              try {
-                const data = JSON.parse(dataStr)
-                if (data.type === 'token') {
-                  setMessages((prev) =>
-                    prev.map((m) =>
-                      m.id === assistantId
-                        ? { ...m, content: m.content + data.text }
-                        : m
-                    )
-                  )
-                } else if (data.type === 'sources') {
-                  setMessages((prev) =>
-                    prev.map((m) =>
-                      m.id === assistantId ? { ...m, sources: data.sources } : m
-                    )
-                  )
-                } else if (data.type === 'error') {
-                  setMessages((prev) =>
-                    prev.map((m) =>
-                      m.id === assistantId
-                        ? {
-                            ...m,
-                            content: m.content + `\n\n_Error: ${data.error}_`,
-                          }
-                        : m
-                    )
-                  )
-                }
-              } catch (e) {
-                console.error('Error parsing SSE JSON:', e)
-              }
-            }
-          }
+        if (!payload) return
+        const data = JSON.parse(payload)
+        if (data.type === 'token' && typeof data.text === 'string') {
+          update((m) => ({ ...m, content: m.content + data.text }))
+        } else if (data.type === 'sources' && Array.isArray(data.sources)) {
+          update((m) => ({ ...m, sources: data.sources }))
+        } else if (data.type === 'error' || data.error) {
+          throw new Error(data.error || 'Unable to complete the answer.')
+        }
+      }
+      while (!finished) {
+        const { value, done } = await reader.read()
+        buffer += decoder.decode(value, { stream: !done })
+        const lines = buffer.split('\n')
+        buffer = lines.pop() || ''
+        for (const line of lines) {
+          handleLine(line)
+          if (finished) break
+        }
+        if (done) {
+          if (buffer && !finished) handleLine(buffer)
+          break
         }
       }
     } catch (error) {
-      console.error('Chat error:', error)
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === assistantId
-            ? {
-                ...m,
-                content: m.content + '\n\n_Error: Failed to fetch response._',
-              }
-            : m
-        )
-      )
+      if (error.name !== 'AbortError') {
+        update((m) => ({
+          ...m,
+          content: m.content + `\n\nError: ${error.message}`,
+        }))
+      }
     } finally {
-      setIsStreaming(false)
+      await reader?.cancel().catch(() => {})
+      if (controllerRef.current === controller) {
+        controllerRef.current = null
+        setIsStreaming(false)
+      }
     }
   }
 
-  const clearChat = () => setMessages([])
-
-  return {
-    messages,
-    isStreaming,
-    sendMessage,
-    clearChat,
+  const clearChat = () => {
+    controllerRef.current?.abort()
+    controllerRef.current = null
+    setIsStreaming(false)
+    setMessages([])
   }
+  return { messages, isStreaming, sendMessage, clearChat }
 }

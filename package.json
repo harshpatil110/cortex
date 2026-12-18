@@ -2,22 +2,27 @@
   "name": "cortex-monorepo",
   "version": "1.0.0",
   "private": true,
+  "packageManager": "pnpm@12.11.2",
   "scripts": {
     "dev": "turbo run dev",
     "build": "turbo run build",
     "lint": "turbo run lint",
     "test": "turbo run test",
-    "prepare": "husky install"
+    "test:database": "node scripts/test-database.mjs",
+    "prepare": "husky"
   },
   "devDependencies": {
-    "eslint": "^8.57.1",
+    "@electric-sql/pglite": "^0.6.1",
+    "eslint": "^9.39.5",
     "eslint-plugin-react": "^7.37.5",
-    "eslint-plugin-react-hooks": "^4.6.2",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "@eslint/js": "^9.39.5",
+    "globals": "^16.5.0",
     "eslint-plugin-react-refresh": "^0.4.26",
-    "husky": "^8.0.0",
-    "lint-staged": "^15.0.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.6.3",
     "prettier": "^3.0.0",
-    "turbo": "^1.11.0"
+    "turbo": "^2.11.13"
   },
   "lint-staged": {
     "apps/frontend/**/*.{js,jsx}": [

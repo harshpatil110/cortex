@@ -13,12 +13,12 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: 22
           
       - name: Install pnpm
-        uses: pnpm/action-setup@v2
+        uses: pnpm/action-setup@v4
         with:
-          version: 8
+          version: 12
           
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -26,12 +26,13 @@ jobs:
           python-version: '3.11'
           
       - name: Install Node Dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
         
       - name: Install Python Dependencies
         run: |
-          pip install black isort flake8
-          # pip install -e apps/backend[dev]
+          sudo apt-get update
+          sudo apt-get install -y libmagic1 ffmpeg tesseract-ocr
+          pip install -c apps/backend/security-constraints.txt -e './apps/backend[dev]'
           
       - name: Lint Frontend and Extension (JS/JSX)
         run: pnpm turbo run lint
@@ -42,5 +43,25 @@ jobs:
           isort --check apps/backend
           flake8 apps/backend
           
-      - name: Run Tests
-        run: pnpm turbo run test
+      - name: Build Frontend
+        run: pnpm build
+
+      - name: Run Backend Tests
+        working-directory: apps/backend
+        run: pytest -q
+
+      - name: Verify PostgreSQL Migrations and Search
+        run: pnpm test:database
+
+      - name: Install Browser
+        run: pnpm --filter frontend exec playwright install --with-deps chromium
+
+      - name: Run Frontend Tests
+        run: pnpm test
+
+      - name: Audit JavaScript Dependencies
+        run: pnpm audit
+
+      - name: Audit Python Runtime Dependencies
+        working-directory: apps/backend
+        run: python audit_runtime.py

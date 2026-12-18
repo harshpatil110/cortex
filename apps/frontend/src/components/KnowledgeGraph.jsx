@@ -12,13 +12,12 @@ export function KnowledgeGraph({ nodes, edges, onNodeClick }) {
   })
 
   useEffect(() => {
+    const svg = d3.select(svgRef.current)
+    svg.selectAll('*').remove()
     if (!nodes || nodes.length === 0) return
 
     const width = containerRef.current.clientWidth || 800
     const height = containerRef.current.clientHeight || 600
-
-    const svg = d3.select(svgRef.current)
-    svg.selectAll('*').remove()
 
     svg.attr('width', width).attr('height', height)
 
@@ -88,6 +87,9 @@ export function KnowledgeGraph({ nodes, edges, onNodeClick }) {
       .join('circle')
       .attr('r', (d) => Math.min(6 + (d.connection_count || 1) * 0.8, 22))
       .attr('fill', (d) => getNodeColor(d.content_type))
+      .attr('tabindex', 0)
+      .attr('role', 'button')
+      .attr('aria-label', (d) => `Open ${d.title || 'memory'}`)
       .style('cursor', 'pointer')
       .on('mouseover', (event, d) => {
         setTooltip({
@@ -111,6 +113,12 @@ export function KnowledgeGraph({ nodes, edges, onNodeClick }) {
       })
       .on('click', (event, d) => {
         onNodeClick(d.id)
+      })
+      .on('keydown', (event, d) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          onNodeClick(d.id)
+        }
       })
       .call(drag(simulation))
 
@@ -151,12 +159,17 @@ export function KnowledgeGraph({ nodes, edges, onNodeClick }) {
 
     return () => {
       simulation.stop()
+      svg.on('.zoom', null)
     }
   }, [nodes, edges, onNodeClick])
 
   return (
     <div ref={containerRef} className='w-full h-full relative bg-[#F7F5F0]'>
-      <svg ref={svgRef} className='w-full h-full' />
+      <svg
+        ref={svgRef}
+        aria-label='Memory knowledge graph'
+        className='w-full h-full'
+      />
 
       {tooltip.show && tooltip.data && (
         <div

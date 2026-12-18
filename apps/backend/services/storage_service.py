@@ -1,11 +1,16 @@
+import asyncio
+import logging
 import os
 import uuid
+from io import BufferedReader
 from typing import Dict
 
 import magic
 from fastapi import HTTPException, UploadFile
 from slugify import slugify
 from supabase import Client, create_client
+
+logger = logging.getLogger(__name__)
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 # Prefer service role key for backend operations if available
@@ -32,7 +37,7 @@ ALLOWED_MIMES = {
 
 async def process_upload(file: UploadFile, user_id: str) -> Dict[str, str]:
     if not supabase:
-        raise HTTPException(status_code=500, detail="Supabase client not configured")
+        raise HTTPException(status_code=503, detail="Storage is not configured")
 
     # Read first 2048 bytes for magic MIME detection
     header = await file.read(2048)
@@ -63,14 +68,33 @@ async def process_upload(file: UploadFile, user_id: str) -> Dict[str, str]:
     original_name = file.filename or "uploaded_file"
     name, ext = os.path.splitext(original_name)
     safe_name = slugify(name)
-    short_id = str(uuid.uuid4())[:8]
+    short_id = uuid.uuid4().hex
     sanitized_filename = f"{safe_name}_{short_id}{ext}"
 
     bucket_name = config["bucket"]
     storage_path = f"{user_id}/{sanitized_filename}"
 
-    # Read the full file for upload
-    full_bytes = await file.read()
+    return await asyncio.to_thread(
+        _persist_upload_stream,
+        str(bucket_name),
+        storage_path,
+        file.file,
+        mime_type,
+        str(config["type"]),
+        user_id,
+    )
+
+
+def _persist_upload_stream(bucket, path, source, mime, content_type, user_id):
+    # storage3 accepts BufferedReader, while UploadFile may use a spooled file.
+    # This adapter keeps reads bounded through HTTPX's multipart encoder.
+    with BufferedReader(source) as stream:
+        return _persist_upload(bucket, path, stream, mime, content_type, user_id)
+
+
+def _persist_upload(
+    bucket_name, storage_path, full_bytes, mime_type, content_type_str, user_id
+):
 
     # 1. Upload to Supabase Storage
     try:
@@ -78,10 +102,12 @@ async def process_upload(file: UploadFile, user_id: str) -> Dict[str, str]:
             storage_path, full_bytes, file_options={"content-type": mime_type}
         )
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Storage upload failed: {str(e)}")
+        logger.exception("Storage upload failed")
+        raise HTTPException(status_code=503, detail="Unable to upload the file") from e
 
-    content_type_str = config["type"]
     full_storage_path = f"{bucket_name}/{storage_path}"
+    memory_id = str(uuid.uuid4())
+    job_id = str(uuid.uuid4())
 
     # 2. Database Inserts
     try:
@@ -90,6 +116,7 @@ async def process_upload(file: UploadFile, user_id: str) -> Dict[str, str]:
             supabase.table("user_memories")
             .insert(
                 {
+                    "id": memory_id,
                     "user_id": user_id,
                     "content_type": content_type_str,
                     "storage_path": full_storage_path,
@@ -104,13 +131,15 @@ async def process_upload(file: UploadFile, user_id: str) -> Dict[str, str]:
             if mem_res.data and isinstance(mem_res.data[0], dict)
             else {}
         )
-        memory_id = str(mem_data.get("id", ""))
+        if mem_data.get("id") != memory_id:
+            raise RuntimeError("Memory storage returned no inserted record")
 
         # Insert job tracking
         job_res = (
             supabase.table("job_tracking")
             .insert(
                 {
+                    "id": job_id,
                     "user_id": user_id,
                     "memory_id": memory_id,
                     "status": "QUEUED",
@@ -124,10 +153,27 @@ async def process_upload(file: UploadFile, user_id: str) -> Dict[str, str]:
             if job_res.data and isinstance(job_res.data[0], dict)
             else {}
         )
-        job_id = str(job_data.get("id", ""))
+        if job_data.get("id") != job_id:
+            raise RuntimeError("Job storage returned no inserted record")
 
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Database insert failed: {str(e)}")
+        # IDs and paths were freshly generated for this upload, so rollback
+        # cannot remove an existing memory or overwrite an older object.
+        for table, record_id in (
+            ("job_tracking", job_id),
+            ("user_memories", memory_id),
+        ):
+            try:
+                supabase.table(table).delete().eq("id", record_id).eq(
+                    "user_id", user_id
+                ).execute()
+            except Exception:
+                logger.exception("Failed to roll back incomplete upload record")
+        try:
+            supabase.storage.from_(bucket_name).remove([storage_path])
+        except Exception:
+            logger.exception("Failed to roll back incomplete upload object")
+        raise HTTPException(status_code=503, detail="Unable to save the upload") from e
 
     return {
         "job_id": str(job_id),

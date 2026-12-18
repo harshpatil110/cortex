@@ -7,7 +7,7 @@ from services.rag_service import RagService
 load_dotenv(".env")
 
 
-async def test():
+async def demo():
     rag = RagService()
     async for c in rag.stream_chat(
         "9bd940e8-609d-4a09-893c-82f94a46845e",
@@ -17,4 +17,5 @@ async def test():
         print(c)
 
 
-asyncio.run(test())
+if __name__ == "__main__":
+    asyncio.run(demo())

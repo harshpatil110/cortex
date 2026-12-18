@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { formatDistanceToNow } from 'date-fns'
-import { Document, Page, pdfjs } from 'react-pdf'
+import { lazy, Suspense } from 'react'
 import 'react-pdf/dist/Page/AnnotationLayer.css'
 import 'react-pdf/dist/Page/TextLayer.css'
 import {
@@ -16,13 +16,11 @@ import { CodeBlock } from './CodeBlock'
 import { cn } from '../lib/utils'
 
 // Setup react-pdf worker
-pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`
+const PdfViewer = lazy(() => import('./PdfViewer'))
 
 export function MemoryDetailPanel({ open, onClose, memory }) {
   const [mobileTab, setMobileTab] = useState('summary') // 'media', 'summary', 'transcript'
   const [transcriptOpen, setTranscriptOpen] = useState(false)
-  const [numPages, setNumPages] = useState(null)
-  const [pageNumber, setPageNumber] = useState(1)
 
   // Manage visibility for transition
   const [visible, setVisible] = useState(open)
@@ -65,10 +63,6 @@ export function MemoryDetailPanel({ open, onClose, memory }) {
   const difficulty = ai_summary?.difficulty || 'Intermediate'
   // Code blocks are stored as ai_summary.code_blocks (synthesis output).
   const codeSnippets = ai_summary?.code_blocks || []
-
-  const handleDocumentLoadSuccess = ({ numPages }) => {
-    setNumPages(numPages)
-  }
 
   const renderDifficultyBadge = () => {
     switch (difficulty.toLowerCase()) {
@@ -122,39 +116,9 @@ export function MemoryDetailPanel({ open, onClose, memory }) {
     if (content_type === 'pdf') {
       return (
         <div className='w-full bg-stone-100 border border-stone-200 rounded-md p-4 flex flex-col items-center overflow-auto h-full min-h-[500px]'>
-          <Document
-            file={mediaUrl}
-            onLoadSuccess={handleDocumentLoadSuccess}
-            className='max-w-full shadow-sm'
-          >
-            <Page
-              pageNumber={pageNumber}
-              width={400}
-              renderTextLayer={false}
-              renderAnnotationLayer={false}
-            />
-          </Document>
-          {numPages && (
-            <div className='flex items-center gap-4 mt-4 text-sm text-stone-600'>
-              <button
-                disabled={pageNumber <= 1}
-                onClick={() => setPageNumber((p) => p - 1)}
-                className='hover:text-stone-900 disabled:opacity-50'
-              >
-                Previous
-              </button>
-              <span>
-                Page {pageNumber} of {numPages}
-              </span>
-              <button
-                disabled={pageNumber >= numPages}
-                onClick={() => setPageNumber((p) => p + 1)}
-                className='hover:text-stone-900 disabled:opacity-50'
-              >
-                Next
-              </button>
-            </div>
-          )}
+          <Suspense fallback={<p>Loading document…</p>}>
+            <PdfViewer key={memory.id} url={memory.media_url} />
+          </Suspense>
         </div>
       )
     }
@@ -175,11 +139,9 @@ export function MemoryDetailPanel({ open, onClose, memory }) {
     if (content_type === 'web_page' || content_type === 'article') {
       return (
         <div className='w-full p-6 bg-white border border-stone-200 rounded-md prose prose-stone max-w-none'>
-          {memory.parsed_content ? (
-            <div dangerouslySetInnerHTML={{ __html: memory.parsed_content }} />
-          ) : raw_transcript ? (
+          {raw_transcript || memory.parsed_content ? (
             <div className='prose-sm text-stone-700 leading-loose whitespace-pre-wrap'>
-              {raw_transcript}
+              {raw_transcript || memory.parsed_content}
             </div>
           ) : (
             <p className='text-stone-500 italic'>
@@ -328,6 +290,7 @@ export function MemoryDetailPanel({ open, onClose, memory }) {
           </h3>
           <button
             onClick={onClose}
+            aria-label='Close memory details'
             className='p-2 text-stone-400 hover:text-stone-900 transition-colors'
           >
             <X className='w-5 h-5' />

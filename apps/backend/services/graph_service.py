@@ -1,6 +1,6 @@
 import logging
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 from services.embedding_service import embedding_service
 from utils.supabase_client import get_supabase_client
@@ -120,7 +120,7 @@ class GraphService:
                         "target_asset_id": target_id,
                         "relationship_type": relationship_type,
                         "weight": weight,
-                        "created_at": datetime.utcnow().isoformat(),
+                        "created_at": datetime.now(timezone.utc).isoformat(),
                     }
                 ).execute()
             except Exception as e:

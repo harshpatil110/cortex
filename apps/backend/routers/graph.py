@@ -1,5 +1,6 @@
 from collections import defaultdict
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 
 from middleware.auth import get_current_user
@@ -26,6 +27,8 @@ async def get_graph(user_id: str = Depends(get_current_user)):
             .execute()
         )
         user_memories = mem_res.data or []
+    except httpx.RequestError:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -45,6 +48,8 @@ async def get_graph(user_id: str = Depends(get_current_user)):
                 .execute()
             )
             all_edges.extend(edges_res.data or [])
+        except httpx.RequestError:
+            raise
         except Exception as e:
             raise HTTPException(status_code=500, detail=str(e))
 

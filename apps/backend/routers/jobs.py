@@ -1,4 +1,5 @@
 import asyncio
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from sse_starlette.sse import EventSourceResponse
@@ -11,7 +12,8 @@ router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
 
 @router.get("/{job_id}/stream")
-async def stream_job_status(job_id: str, user_id: str = Depends(get_current_user)):
+async def stream_job_status(job_id: UUID, user_id: str = Depends(get_current_user)):
+    job_id = str(job_id)
     supabase = get_supabase_client()
     if not supabase:
         raise HTTPException(status_code=500, detail="Supabase client not configured")
@@ -60,7 +62,8 @@ async def stream_job_status(job_id: str, user_id: str = Depends(get_current_user
 
 
 @router.get("/{job_id}", response_model=JobStatus)
-async def get_job_status(job_id: str, user_id: str = Depends(get_current_user)):
+async def get_job_status(job_id: UUID, user_id: str = Depends(get_current_user)):
+    job_id = str(job_id)
     supabase = get_supabase_client()
     if not supabase:
         raise HTTPException(status_code=500, detail="Supabase client not configured")

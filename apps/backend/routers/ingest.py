@@ -1,8 +1,9 @@
+import asyncio
+import logging
 import os
 import tempfile
 import uuid
 
-import httpx
 from fastapi import (
     APIRouter,
     BackgroundTasks,
@@ -20,8 +21,26 @@ from services.ingestion_service import process_memory
 from services.scrapers.instagram_scraper import InstagramScraper
 from services.scrapers.web_scraper import WebScraper
 from services.storage_service import process_upload, supabase
+from utils.safe_fetch import safe_download, safe_get
 
 router = APIRouter(prefix="/api/ingest", tags=["ingest"])
+logger = logging.getLogger(__name__)
+
+
+def _rollback_url_ingestion(user_id, memory_id, job_id, uploaded):
+    """Compensate only resources allocated by this failed request."""
+    for table, record_id in (("job_tracking", job_id), ("user_memories", memory_id)):
+        try:
+            supabase.table(table).delete().eq("id", record_id).eq(
+                "user_id", user_id
+            ).execute()
+        except Exception:
+            logger.exception("Failed to roll back %s ingestion record", table)
+    for bucket, key in uploaded:
+        try:
+            supabase.storage.from_(bucket).remove([key])
+        except Exception:
+            logger.exception("Failed to roll back ingestion upload")
 
 
 @router.post(
@@ -59,6 +78,12 @@ async def ingest_url(
     payload: UrlIngestRequest,
     user_id: str = Depends(get_current_user),
 ):
+    return await asyncio.to_thread(
+        lambda: asyncio.run(_ingest_url(background_tasks, payload, user_id))
+    )
+
+
+async def _ingest_url(background_tasks, payload, user_id):
     if not user_id:
         raise HTTPException(status_code=401, detail="User ID not found in token")
 
@@ -66,7 +91,7 @@ async def ingest_url(
         raise HTTPException(status_code=400, detail="Unsupported content type")
 
     if not supabase:
-        raise HTTPException(status_code=500, detail="Supabase client not configured")
+        raise HTTPException(status_code=503, detail="Supabase client not configured")
 
     if payload.content_type == "instagram_reel":
         scraper = InstagramScraper()
@@ -78,36 +103,43 @@ async def ingest_url(
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Scraping failed: {str(e)}")
+        logger.exception("Source scraping failed")
+        raise HTTPException(
+            status_code=503, detail="Source scraping unavailable"
+        ) from e
 
     # Download assets to temporary files using httpx
-    short_id = str(uuid.uuid4())[:8]
-    mp4_path = os.path.join(tempfile.gettempdir(), f"{short_id}.mp4")
-    thumb_path = os.path.join(tempfile.gettempdir(), f"{short_id}.jpg")
+    short_id = uuid.uuid4().hex
+    temp_dir = tempfile.mkdtemp(prefix="cortex_ingest_", dir=tempfile.gettempdir())
+    mp4_path = os.path.join(temp_dir, "source.mp4")
+    thumb_path = os.path.join(temp_dir, "thumbnail.jpg")
 
-    async with httpx.AsyncClient() as client:
+    try:
         # Download MP4 if present
         if scraped_data.get("mp4_url"):
-            async with client.stream("GET", scraped_data["mp4_url"]) as response:
-                if response.status_code != 200:
-                    raise HTTPException(
-                        status_code=500, detail="Failed to download video stream"
-                    )
-                with open(mp4_path, "wb") as f:
-                    async for chunk in response.aiter_bytes():
-                        f.write(chunk)
+            await safe_download(
+                scraped_data["mp4_url"], mp4_path, max_bytes=500 * 1024 * 1024
+            )
 
         # Download thumbnail if present
         if scraped_data.get("thumbnail_url"):
             try:
-                thumb_resp = await client.get(
-                    scraped_data["thumbnail_url"], timeout=15.0
+                thumb_resp = await safe_get(
+                    scraped_data["thumbnail_url"], max_bytes=20 * 1024 * 1024
                 )
                 if thumb_resp.status_code == 200:
                     with open(thumb_path, "wb") as f:
                         f.write(thumb_resp.content)
             except Exception:
                 pass  # Thumbnail is non-critical, we can ignore failure
+    except Exception as e:
+        for path in (mp4_path, thumb_path):
+            if os.path.exists(path):
+                os.remove(path)
+        os.rmdir(temp_dir)
+        raise HTTPException(
+            status_code=502, detail="Failed to download source media"
+        ) from e
 
     # Upload to Supabase Storage
     safe_name = f"ingest_{short_id}"
@@ -116,15 +148,19 @@ async def ingest_url(
 
     mp4_uploaded = False
     thumb_uploaded = False
+    memory_id = str(uuid.uuid4())
+    job_id = str(uuid.uuid4())
+    uploaded = []
     try:
         if scraped_data.get("mp4_url") and os.path.exists(mp4_path):
             with open(mp4_path, "rb") as f:
                 supabase.storage.from_("raw-media").upload(
                     video_storage_path,
-                    f.read(),
+                    f,
                     file_options={"content-type": "video/mp4"},
                 )
             mp4_uploaded = True
+            uploaded.append(("raw-media", video_storage_path))
 
         if os.path.exists(thumb_path):
             with open(thumb_path, "rb") as f:
@@ -134,18 +170,22 @@ async def ingest_url(
                     file_options={"content-type": "image/jpeg"},
                 )
             thumb_uploaded = True
+            uploaded.append(("thumbnails", thumb_storage_path))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Storage upload failed: {str(e)}")
+        _rollback_url_ingestion(user_id, memory_id, job_id, uploaded)
+        raise HTTPException(status_code=503, detail="Storage upload unavailable") from e
     finally:
         # Cleanup temporary files
         if os.path.exists(mp4_path):
             os.remove(mp4_path)
         if os.path.exists(thumb_path):
             os.remove(thumb_path)
+        os.rmdir(temp_dir)
 
     # Insert Database Records
     try:
         insert_data = {
+            "id": memory_id,
             "user_id": user_id,
             "content_type": payload.content_type,
             "source_url": scraped_data["webpage_url"],
@@ -168,12 +208,14 @@ async def ingest_url(
             if mem_res.data and isinstance(mem_res.data[0], dict)
             else {}
         )
-        memory_id = str(mem_data.get("id", ""))
+        if mem_data.get("id") != memory_id:
+            raise RuntimeError("Memory storage returned no matching record")
 
         job_res = (
             supabase.table("job_tracking")
             .insert(
                 {
+                    "id": job_id,
                     "user_id": user_id,
                     "memory_id": memory_id,
                     "status": "QUEUED",
@@ -187,9 +229,13 @@ async def ingest_url(
             if job_res.data and isinstance(job_res.data[0], dict)
             else {}
         )
-        job_id = str(job_data.get("id", ""))
+        if job_data.get("id") != job_id:
+            raise RuntimeError("Job storage returned no matching record")
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Database insert failed: {str(e)}")
+        _rollback_url_ingestion(user_id, memory_id, job_id, uploaded)
+        raise HTTPException(
+            status_code=503, detail="Database insert unavailable"
+        ) from e
 
     background_tasks.add_task(
         process_memory,

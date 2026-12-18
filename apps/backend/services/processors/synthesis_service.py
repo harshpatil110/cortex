@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, ValidationError
 logger = logging.getLogger(__name__)
 
 try:
-    import google.generativeai as genai
+    from services.gemini_client import GeminiModel
 
     GENAI_AVAILABLE = True
 except ImportError:
@@ -42,8 +42,7 @@ class SynthesisService:
 
         if self.provider == "gemini":
             if GENAI_AVAILABLE and self.gemini_api_key:
-                genai.configure(api_key=self.gemini_api_key)
-                self.model = genai.GenerativeModel("gemini-1.5-flash")
+                self.model = GeminiModel(self.gemini_api_key)
             else:
                 logger.warning("Gemini API is not configured. Falling back to ollama.")
                 self.provider = "ollama"
@@ -127,7 +126,7 @@ HASHTAGS: {hashtags}
             "Synthesis failed completely. Falling back to error schema. "
             f"Last error: {last_error}"
         )
-        return self._get_fallback_schema()
+        raise RuntimeError("AI returned an invalid memory summary") from last_error
 
     async def _call_gemini(self, prompt: str) -> str:
         loop = asyncio.get_event_loop()

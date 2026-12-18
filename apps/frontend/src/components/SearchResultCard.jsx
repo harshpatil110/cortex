@@ -26,8 +26,20 @@ export function SearchResultCard({ memory, onClick }) {
 
   return (
     <div
-      className='flex w-full bg-white border border-stone-200 rounded-lg overflow-hidden shadow-none hover:shadow-sm transition-shadow cursor-pointer'
+      role='button'
+      tabIndex={0}
+      aria-label={`Open ${memory.title || 'memory'}`}
+      className='flex w-full bg-white border border-stone-200 rounded-lg overflow-hidden shadow-none hover:shadow-sm transition-shadow cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400'
       onClick={onClick}
+      onKeyDown={(event) => {
+        if (
+          event.target === event.currentTarget &&
+          (event.key === 'Enter' || event.key === ' ')
+        ) {
+          event.preventDefault()
+          onClick()
+        }
+      }}
     >
       {/* Left Side: Thumbnail */}
       {memory.thumbnail_url && (
@@ -43,6 +55,7 @@ export function SearchResultCard({ memory, onClick }) {
               href={memory.source_url}
               target='_blank'
               rel='noopener noreferrer'
+              onClick={(event) => event.stopPropagation()}
               className='absolute top-2 right-2 p-1.5 bg-black/60 rounded-full text-white hover:bg-black transition-colors'
               title='Open original Reel link'
             >
@@ -91,10 +104,18 @@ export function SearchResultCard({ memory, onClick }) {
 
         {memory.snippet && (
           <div className='mb-4 p-3 bg-stone-50 border border-stone-100 rounded-md'>
-            <p
-              className='text-xs text-stone-700 italic line-clamp-2'
-              dangerouslySetInnerHTML={{ __html: memory.snippet }}
-            />
+            <p className='text-xs text-stone-700 italic line-clamp-2'>
+              {memory.snippet
+                .split(/(<mark>|<\/mark>)/gi)
+                .map((part, index, parts) =>
+                  index % 4 === 2 &&
+                  parts[index - 1]?.toLowerCase() === '<mark>' ? (
+                    <mark key={index}>{part}</mark>
+                  ) : /^<\/?mark>$/i.test(part) ? null : (
+                    part
+                  )
+                )}
+            </p>
           </div>
         )}
 

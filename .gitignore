@@ -17,6 +17,7 @@ venv/
 .venv/
 env/
 .pytest_cache/
+.pytest-audit-cache/
 .mypy_cache/
 .ruff_cache/
 
@@ -54,6 +55,9 @@ supabase/.temp/
 
 graphify-out
 instagram_cookies.txt
+apps/backend/chroma_data/
+playwright-report/
+test-results/
 
 # =========================
 # Claude Code local settings (may contain secrets)

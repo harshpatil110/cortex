@@ -1,8 +1,9 @@
 import logging
 from typing import Any, Dict, List, cast
+from uuid import UUID
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from postgrest.types import CountMethod
 
 from middleware.auth import get_current_user
 from utils.supabase_client import get_supabase_client
@@ -32,32 +33,40 @@ async def list_plates(user_id: str = Depends(get_current_user)):
             cast(Dict[str, Any], p) for p in (res.data or [])
         ]
 
-        # Enrich each plate with item_count
-        for plate in plates:
-            try:
-                # memory_plates has a composite PK (memory_id, plate_id) and no
-                # id column, so count on memory_id.
-                count_res = (
+        # Batch counts instead of one round-trip per plate.
+        counts = {}
+        for start in range(0, len(plates), 200):
+            ids = [str(p["id"]) for p in plates[start : start + 200]]
+            offset = 0
+            while ids:
+                links = (
                     supabase.table("memory_plates")
-                    .select("memory_id", count=CountMethod.exact)
-                    .eq("plate_id", str(plate["id"]))
+                    .select("plate_id")
+                    .in_("plate_id", ids)
+                    .range(offset, offset + 999)
                     .execute()
                 )
-                plate["item_count"] = (
-                    count_res.count if count_res.count is not None else 0
-                )
-            except Exception:
-                plate["item_count"] = 0
+                rows = links.data or []
+                for row in rows:
+                    counts[row["plate_id"]] = counts.get(row["plate_id"], 0) + 1
+                if len(rows) < 1000:
+                    break
+                offset += 1000
+        for plate in plates:
+            plate["item_count"] = counts.get(str(plate["id"]), 0)
 
         return {"data": plates}
+    except httpx.RequestError:
+        raise
     except Exception as e:
         logger.error(f"Failed to list plates for user {user_id}: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to list plates: {str(e)}")
 
 
 @router.get("/{plate_id}")
-async def get_plate(plate_id: str, user_id: str = Depends(get_current_user)):
+async def get_plate(plate_id: UUID, user_id: str = Depends(get_current_user)):
     """Get a single plate by ID."""
+    plate_id = str(plate_id)
     supabase = get_supabase_client()
     if not supabase:
         raise HTTPException(status_code=500, detail="Supabase client not configured")
@@ -68,13 +77,12 @@ async def get_plate(plate_id: str, user_id: str = Depends(get_current_user)):
             .select("*")
             .eq("id", plate_id)
             .eq("user_id", user_id)
-            .single()
             .execute()
         )
         if not res.data:
             raise HTTPException(status_code=404, detail="Plate not found")
 
-        plate = cast(Dict[str, Any], res.data)
+        plate = cast(Dict[str, Any], res.data[0])
 
         # Fetch associated memory IDs
         mem_res = (
@@ -91,6 +99,8 @@ async def get_plate(plate_id: str, user_id: str = Depends(get_current_user)):
 
         return plate
     except HTTPException:
+        raise
+    except httpx.RequestError:
         raise
     except Exception as e:
         logger.error(f"Failed to get plate {plate_id}: {e}")

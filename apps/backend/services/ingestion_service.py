@@ -1,8 +1,8 @@
+import asyncio
 import logging
 import os
 import shutil
 import tempfile
-import time
 from datetime import datetime, timezone
 
 from services.cache_service import cache_service
@@ -40,12 +40,15 @@ def update_job_stage(
         logger.error(f"Failed to update job {job_id}: {e}")
 
 
-def mock_stage(stage_name: str):
-    logger.info(f"Executing mock stage: {stage_name}")
-    time.sleep(1)  # Simulate work
-
-
 async def process_memory(job_id: str, memory_id: str, content_type: str):
+    # Media decoders, OCR, and the synchronous storage SDK must never occupy
+    # the API event loop while the browser is polling job status.
+    await asyncio.to_thread(
+        lambda: asyncio.run(_process_memory(job_id, memory_id, content_type))
+    )
+
+
+async def _process_memory(job_id: str, memory_id: str, content_type: str):
     """
     FastAPI BackgroundTask orchestrator.
 
@@ -59,7 +62,10 @@ async def process_memory(job_id: str, memory_id: str, content_type: str):
         f"memory {memory_id}, type {content_type}"
     )
     supabase = get_supabase_client()
+    wav_temp_path = None
     try:
+        if not supabase:
+            raise RuntimeError("Supabase client not configured")
         update_job_stage(job_id, "QUEUED", "PROCESSING")
 
         # Pipeline routing based on content type
@@ -103,8 +109,8 @@ async def process_memory(job_id: str, memory_id: str, content_type: str):
         else:
             raise ValueError(f"Unknown content_type: {content_type}")
 
-        wav_temp_path = None
-        embedding_failed = False
+        embedding_failed = True
+        embedding = None
 
         for stage in stages:
             update_job_stage(job_id, stage, "PROCESSING")
@@ -112,7 +118,9 @@ async def process_memory(job_id: str, memory_id: str, content_type: str):
                 # Thumbnails are cosmetic: never fail the whole job over one.
                 try:
                     service = ThumbnailService()
-                    service.process_thumbnail(memory_id, content_type)
+                    await asyncio.to_thread(
+                        service.process_thumbnail, memory_id, content_type
+                    )
                 except Exception as e:
                     logger.warning(
                         f"Thumbnail stage failed for {memory_id}, continuing: {e}"
@@ -315,6 +323,13 @@ async def process_memory(job_id: str, memory_id: str, content_type: str):
                         # Creator info lives in the creator_metadata JSONB
                         # column, not in creator_handle/title columns.
                         creator_meta = memory_data.get("creator_metadata") or {}
+                        if not (
+                            memory_data.get("raw_transcript")
+                            or memory_data.get("ocr_extracted_text")
+                        ):
+                            raise ValueError(
+                                "No text could be extracted from this memory"
+                            )
                         payload = {
                             "content_type": memory_data.get("content_type"),
                             "source_url": memory_data.get("source_url"),
@@ -342,6 +357,7 @@ async def process_memory(job_id: str, memory_id: str, content_type: str):
                             logger.error(
                                 f"Synthesis processing failed for {memory_id}: {e}"
                             )
+                            raise RuntimeError("Memory synthesis failed") from e
             elif stage == "EMBEDDING":
                 if supabase:
                     mem_res = (
@@ -425,25 +441,24 @@ TECH STACK: {' '.join(ai_sum.tech_stack)}
                             # be reported as successfully ingested.
                             embedding_failed = True
                         else:
-                            # Clustering and graph edges are best-effort: log
-                            # and continue if they fail.
-                            try:
-                                await clustering_service.cluster_new_memory(
-                                    memory_id,
-                                    user_id,
-                                    embedding,
-                                    ai_sum.tags + ai_sum.tech_stack,
-                                )
-                                await graph_service.map_relationships(
-                                    memory_id, user_id, embedding, metadata
-                                )
-                            except Exception as e:
-                                logger.error(
-                                    "Clustering/graph stage failed for "
-                                    f"{memory_id}: {e}"
-                                )
-            else:
-                mock_stage(stage)
+                            embedding_failed = False
+            elif stage == "CLUSTERING" and embedding is not None:
+                try:
+                    await clustering_service.cluster_new_memory(
+                        memory_id,
+                        user_id,
+                        embedding,
+                        ai_sum.tags + ai_sum.tech_stack,
+                    )
+                except Exception:
+                    logger.exception("Memory clustering failed")
+            elif stage == "MAPPING_RELATIONS" and embedding is not None:
+                try:
+                    await graph_service.map_relationships(
+                        memory_id, user_id, embedding, metadata
+                    )
+                except Exception:
+                    logger.exception("Memory relationship mapping failed")
 
         user_id = None
         if supabase:
@@ -470,4 +485,9 @@ TECH STACK: {' '.join(ai_sum.tech_stack)}
 
     except Exception as e:
         logger.error(f"process_memory failed for job {job_id}: {e}")
-        update_job_stage(job_id, "FAILED", "FAILED", str(e))
+        update_job_stage(
+            job_id, "FAILED", "FAILED", "Memory processing failed; see server logs"
+        )
+    finally:
+        if wav_temp_path and os.path.isfile(wav_temp_path):
+            os.remove(wav_temp_path)

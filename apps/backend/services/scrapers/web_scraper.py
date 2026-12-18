@@ -2,58 +2,28 @@ import asyncio
 import logging
 from typing import Any, Dict
 
-import httpx
 import trafilatura
 from bs4 import BeautifulSoup
-from playwright.async_api import async_playwright
 
 from services.scrapers.base_scraper import BaseScraper
+from utils.safe_fetch import safe_get
 
 logger = logging.getLogger(__name__)
 
 
 class WebScraper(BaseScraper):
     async def scrape(self, url: str) -> Dict[str, Any]:
-        """
-        Primary extraction using trafilatura, fallback to Playwright + BeautifulSoup4.
-        """
+        """Extract public HTML with a parser fallback over the same safe response."""
+        response = await safe_get(url)
+        response.raise_for_status()
+        html = response.text
         try:
-            async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-                response = await client.get(url)
-
-                if response.status_code == 403:
-                    logger.warning(f"HTTP 403 Forbidden for {url}")
-                    title = ""
-                    try:
-                        soup = BeautifulSoup(response.text, "html.parser")
-                        if soup.title and soup.title.string:
-                            title = soup.title.string.strip()
-                    except Exception:
-                        pass
-                    return self._build_result(
-                        mp4_url="",
-                        thumbnail_url="",
-                        webpage_url=url,
-                        description="",
-                        creator_metadata={
-                            "title": title,
-                            "status": "403_forbidden",
-                            "platform": "web",
-                        },
-                        raw_transcript=title,
-                    )
-
-                response.raise_for_status()
-                html = response.text
-
-                return await asyncio.to_thread(self._parse_with_trafilatura, html, url)
-
-        except httpx.TimeoutException:
-            logger.warning(f"Timeout fetching {url}. Falling back to Playwright.")
-            return await self._fallback_playwright(url)
-        except Exception as e:
-            logger.warning(f"Error fetching {url}: {e}. Falling back to Playwright.")
-            return await self._fallback_playwright(url)
+            return await asyncio.to_thread(self._parse_with_trafilatura, html, url)
+        except ValueError:
+            result = await asyncio.to_thread(self._parse_with_bs4, html, url)
+            if not result.get("raw_transcript", "").strip():
+                raise ValueError("No readable text found on this page")
+            return result
 
     def _parse_with_trafilatura(self, html: str, url: str) -> Dict[str, Any]:
         metadata = trafilatura.extract_metadata(html, default_url=url)
@@ -66,42 +36,6 @@ class WebScraper(BaseScraper):
             raise ValueError("Trafilatura failed to extract content")
 
         return self._format_extraction(text, metadata, url)
-
-    async def _fallback_playwright(self, url: str) -> Dict[str, Any]:
-        async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=True)
-            context = await browser.new_context()
-            page = await context.new_page()
-
-            try:
-                response = await page.goto(url, wait_until="networkidle", timeout=10000)
-
-                if response and response.status == 403:
-                    logger.warning(f"Playwright got HTTP 403 Forbidden for {url}")
-                    title = await page.title()
-                    await browser.close()
-                    return self._build_result(
-                        mp4_url="",
-                        thumbnail_url="",
-                        webpage_url=url,
-                        description="",
-                        creator_metadata={
-                            "title": title,
-                            "status": "403_forbidden",
-                            "platform": "web",
-                        },
-                        raw_transcript=title,
-                    )
-
-                html = await page.content()
-                await browser.close()
-
-                return await asyncio.to_thread(self._parse_with_bs4, html, url)
-
-            except Exception as e:
-                logger.error(f"Playwright fallback failed for {url}: {e}")
-                await browser.close()
-                raise ValueError(f"Both Trafilatura and Playwright failed for {url}")
 
     def _parse_with_bs4(self, html: str, url: str) -> Dict[str, Any]:
         soup = BeautifulSoup(html, "html.parser")

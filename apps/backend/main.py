@@ -1,9 +1,12 @@
 # flake8: noqa: E402
 import asyncio
+import ipaddress
 import logging
 import os
 import sys
 from contextlib import asynccontextmanager
+
+import httpx
 
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
@@ -13,14 +16,17 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from routers import chat, graph, ingest, jobs, memories, plates, search, syllabus
 from services.embedding_service import embedding_service
 from utils.errors import AppError
+from utils.supabase_client import get_supabase_client
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("cortex.main")
@@ -64,21 +70,64 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Total-Count"],
 )
+app.add_middleware(
+    TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]"]
+)
+
+
+@app.middleware("http")
+async def local_access_only(request: Request, call_next):
+    """The service-role backed, unauthenticated API is strictly local-only."""
+    try:
+        local = request.client and ipaddress.ip_address(request.client.host).is_loopback
+    except ValueError:
+        local = False
+    if not local:
+        return JSONResponse(status_code=403, content={"message": "Local access only"})
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        origin = request.headers.get("origin")
+        if (origin and origin not in origins) or request.headers.get(
+            "sec-fetch-site"
+        ) == "cross-site":
+            return JSONResponse(
+                status_code=403, content={"message": "Origin not allowed"}
+            )
+    return await call_next(request)
 
 
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException):
+    if exc.status_code >= 500:
+        logger.error("Upstream request failed: %s", exc.detail)
     return JSONResponse(
         status_code=exc.status_code,
-        content={"error": "HTTP_ERROR", "message": exc.detail},
+        headers=exc.headers,
+        content={
+            "error": "HTTP_ERROR",
+            "message": (
+                "A required service is unavailable."
+                if exc.status_code >= 500
+                else exc.detail
+            ),
+        },
     )
 
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     return JSONResponse(
-        status_code=422, content={"error": "VALIDATION_ERROR", "details": exc.errors()}
+        status_code=422,
+        content={
+            "error": "VALIDATION_ERROR",
+            "details": jsonable_encoder(
+                [
+                    {"loc": e["loc"], "msg": e["msg"], "type": e["type"]}
+                    for e in exc.errors()
+                ]
+            ),
+        },
     )
 
 
@@ -104,6 +153,18 @@ async def generic_exception_handler(request: Request, exc: Exception):
     )
 
 
+@app.exception_handler(httpx.RequestError)
+async def upstream_connection_error(request: Request, exc: httpx.RequestError):
+    logger.warning("A required upstream connection failed: %s", type(exc).__name__)
+    return JSONResponse(
+        status_code=503,
+        content={
+            "error": "SERVICE_UNAVAILABLE",
+            "message": "A required service is unavailable.",
+        },
+    )
+
+
 app.include_router(ingest.router)
 app.include_router(search.router)
 app.include_router(memories.router)
@@ -117,11 +178,30 @@ app.include_router(plates.router)
 @app.get("/api/health")
 async def health_check():
     chroma_status = "ok" if embedding_service.ping().get("status") == "ok" else "error"
-    return {
+    database_status = "error"
+    try:
+        supabase = get_supabase_client()
+        if supabase:
+            await asyncio.wait_for(
+                asyncio.to_thread(
+                    lambda: supabase.table("user_memories")
+                    .select("id")
+                    .limit(1)
+                    .execute()
+                ),
+                timeout=5,
+            )
+            database_status = "ok"
+    except Exception:
+        logger.warning("Database readiness check failed")
+    payload = {
         "api": "ok",
-        "database": "ok" if os.getenv("SUPABASE_URL") else "error",
+        "database": database_status,
         "chromadb": chroma_status,
     }
+    return JSONResponse(
+        payload, status_code=200 if database_status == chroma_status == "ok" else 503
+    )
 
 
 if __name__ == "__main__":

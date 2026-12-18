@@ -77,8 +77,7 @@ Raw extracted text is passed through an LLM with a strict JSON schema prompt
   the content so you can copy them later
 - `tags[]`, `difficulty` (beginner / intermediate / advanced), `tech_stack[]`
 
-Synthesis runs on **Google Gemini** (`gemini-1.5-flash`) by default, with a
-local **Ollama** fallback if Gemini is not configured.
+Synthesis runs on **Google Gemini** (`gemini-2.5-flash` by default, configurable via `GEMINI_MODEL`), with a local **Ollama** fallback if Gemini is not configured.
 
 ### Plates — automatic topic clustering
 
@@ -103,9 +102,9 @@ Results can be filtered by content type, Plate, and date range.
 
 Ask questions in natural language; Cortex retrieves the most relevant
 memories from ChromaDB, builds a cited context, and streams the answer token
-by token over SSE. Chat completions run on **Groq**
-(`llama-3.1-8b-instant` via Groq's OpenAI-compatible API). Answers reference
-their source memories so you can jump back to the original.
+by token over SSE. Chat completions run on **Groq** (`openai/gpt-oss-20b` by default via
+Groq's OpenAI-compatible API, configurable via `GROQ_MODEL`). Answers
+reference their source memories so you can jump back to the original.
 
 ### Knowledge graph
 
@@ -150,8 +149,9 @@ chat and syllabus, plus an add-content panel with drag-and-drop upload
    (transcription, OCR, article extraction).
 3. **Synthesise** — an LLM turns raw text into the structured summary schema.
 4. **Embed & index** — the summary is embedded with Gemini
-   (`models/gemini-embedding-2`) and written to a local persistent ChromaDB
-   collection; Postgres full-text indexing covers lexical search.
+   (`gemini-embedding-001` by default, configurable via `GEMINI_EMBEDDING_MODEL`)
+   and written to a local persistent ChromaDB collection; Postgres full-text
+   indexing covers lexical search.
 5. **Cluster** — the memory is assigned to an existing Plate or seeds a new
    one.
 6. **Retrieve** — search, chat, graph and syllabus endpoints read from
@@ -208,8 +208,8 @@ flowchart LR
   matches the frontend's hardcoded user
   (`apps/frontend/src/contexts/AuthContext.jsx`). Because that user does not
   exist in Supabase `auth.users`, migration `008_drop_user_id_fk.sql` drops
-  the `user_id` foreign keys. **Do not expose this backend to the internet
-  as-is** — anyone who can reach it can read and write your memory.
+  the `user_id` foreign keys. **The backend accepts loopback clients only; run
+  it bound to `127.0.0.1` and do not expose it to the internet as-is.**
 - **Background jobs, not a queue.** Processing runs in FastAPI
   `BackgroundTasks` with stage updates persisted to `job_tracking`; there is
   no external broker to operate.
@@ -230,13 +230,14 @@ flowchart LR
 | Database | Supabase (PostgreSQL) with Row Level Security enabled on all tables |
 | File storage | Supabase Storage buckets: `pdfs`, `screenshots`, `raw-media`, `thumbnails` |
 | Vector store | ChromaDB (local persistent client) |
-| Embeddings | Google Gemini (`models/gemini-embedding-2`) |
-| LLM — synthesis / vision / clustering | Google Gemini (`gemini-1.5-flash`), Ollama fallback |
-| LLM — chat / syllabus | Groq (`llama-3.1-8b-instant`) via OpenAI-compatible API |
+| Embeddings | Google Gemini (`gemini-embedding-001` via `GEMINI_EMBEDDING_MODEL`) |
+| LLM — synthesis / vision / clustering | Google Gemini (`gemini-2.5-flash` via `GEMINI_MODEL`), Ollama fallback |
+| LLM — chat / syllabus | Groq (`openai/gpt-oss-20b` via `GROQ_MODEL`) via OpenAI-compatible API |
 | Transcription | `faster-whisper` (local) or Groq `whisper-large-v3` |
 | Scraping / extraction | yt-dlp, Playwright, Trafilatura, BeautifulSoup4, PyMuPDF, Pillow, Tesseract OCR, FFmpeg |
-| Monorepo | pnpm workspaces + Turborepo, Husky + lint-staged, Prettier, ESLint, Black, isort, flake8 |
-| CI | GitHub Actions (lint + test on pull requests to `main`) |
+| Monorepo | pnpm workspaces + Turborepo, Husky + lint-staged, Prettier, ESLint 9, Black, isort, flake8 |
+| Testing | Pytest (backend), Playwright Chromium (frontend), PGlite (`scripts/test-database.mjs`) |
+| CI | GitHub Actions (lint, build, backend/frontend/DB tests, dependency audits on pull requests to `main`) |
 
 ---
 
@@ -246,15 +247,16 @@ flowchart LR
 cortex/
 ├── apps/
 │   ├── frontend/               # React 18 + Vite + Tailwind SPA
-│   │   └── src/
-│   │       ├── pages/          # Landing, Dashboard, Search, MemoryDetail,
-│   │       │                   #   Graph, Chat, Syllabus
-│   │       ├── components/     # MemoryCard, PlateCard, KnowledgeGraph,
-│   │       │                   #   AddContentPanel, layout/, ui/
-│   │       ├── hooks/          # useMemories, useSearch, useChat,
-│   │       │                   #   usePlates, useIngestionJob
-│   │       ├── contexts/       # AuthContext (hardcoded local user)
-│   │       └── lib/            # api.js (Axios client), utils
+│   │   ├── src/
+│   │   │   ├── pages/          # Landing, Dashboard, Search, MemoryDetail,
+│   │   │   │                   #   Graph, Chat, Syllabus
+│   │   │   ├── components/     # MemoryCard, PlateCard, KnowledgeGraph,
+│   │   │   │                   #   AddContentPanel, PdfViewer, layout/, ui/
+│   │   │   ├── hooks/          # useMemories, useSearch, useChat,
+│   │   │   │                   #   usePlates, useIngestionJob
+│   │   │   ├── contexts/       # AuthContext (hardcoded local user)
+│   │   │   └── lib/            # api.js (Axios client), utils
+│   │   └── tests/              # Playwright browser workflow tests
 │   ├── backend/                # FastAPI service
 │   │   ├── main.py             # App entrypoint, CORS, routers, /api/health
 │   │   ├── routers/            # ingest, search, memories, plates,
@@ -264,17 +266,24 @@ cortex/
 │   │   │   ├── processors/     # video, audio, pdf, image, synthesis
 │   │   │   └── *.py            # ingestion, embedding, clustering, rag,
 │   │   │                       #   search, storage, syllabus, thumbnail,
-│   │   │                       #   transcription, vision, cache, pdf
+│   │   │                       #   transcription, vision, cache, pdf, gemini_client
 │   │   ├── schemas/            # Pydantic request/response models
 │   │   ├── middleware/         # auth.py (local single-user)
 │   │   ├── prompts/            # synthesis_prompt.txt
+│   │   ├── tests/              # Pytest regression suites
+│   │   ├── security-constraints.txt
+│   │   ├── audit_runtime.py
+│   │   ├── reindex_embeddings.py
 │   │   └── pyproject.toml      # Python dependencies & tooling config
 │   └── extension/              # Chrome MV3 extension — scaffold only (see Status)
+├── scripts/
+│   └── test-database.mjs       # PGlite SQL migration & lexical search verification
 ├── supabase/
-│   ├── migrations/             # 001–008 SQL migrations
+│   ├── migrations/             # 001–009 SQL migrations
 │   └── setup_notes.sql
-├── .github/workflows/ci.yml    # CI: lint + test
+├── .github/workflows/ci.yml    # CI: lint, tests & security audits
 ├── .env.example                # Environment variable template
+├── AUDIT_REPORT.md             # Audit & verification ledger
 ├── package.json                # Root scripts (turbo dev/build/lint/test)
 ├── pnpm-workspace.yaml
 └── turbo.json
@@ -284,16 +293,15 @@ cortex/
 
 ## Prerequisites
 
-- **Node.js 18+** and **pnpm 8+**
+- **Node.js 22.12+** and **pnpm 12+**
 - **Python 3.11+**
-- **FFmpeg** on your `PATH` (audio extraction from video/reels)
-- **Tesseract OCR** (image/PDF OCR; on Windows the default install path
-  `C:\Program Files\Tesseract-OCR\` is auto-detected)
+- **FFmpeg/ffprobe** on your `PATH` (audio extraction from video/reels)
+- **Tesseract OCR** and **libmagic** (Linux) — on Windows `C:\Program Files\Tesseract-OCR\` is auto-detected
 - A **Supabase project** (free tier is fine) — Postgres + Storage
 - A **Google Gemini API key** (synthesis, embeddings, vision)
 - A **Groq API key** (chat, syllabus generation, optional transcription)
 - Optional: **Ollama** running locally (synthesis fallback),
-  **Playwright browsers** (`playwright install`) for scraper fallbacks
+  **Playwright browsers** (`playwright install`) for scraper fallbacks and E2E tests
 
 ---
 
@@ -309,35 +317,37 @@ pnpm install
 
 ### 2. Install backend dependencies
 
-The backend is a plain Python package defined in `apps/backend/pyproject.toml`:
+The backend is a plain Python package defined in `apps/backend/pyproject.toml`.
+Install with `security-constraints.txt` to retain the audited dependency floors:
 
-```bash
+```powershell
 cd apps/backend
-python -m venv .venv
-# Windows: .venv\Scripts\activate   |   macOS/Linux: source .venv/bin/activate
-pip install -e ".[dev]"
-playwright install   # browser binaries for scraper fallbacks
+python -m venv venv
+# Windows: ./venv/Scripts/python ...   |   macOS/Linux: source venv/bin/activate
+./venv/Scripts/python -m pip install -c security-constraints.txt -e ".[dev]"
+./venv/Scripts/playwright install   # browser binaries for scraper fallbacks
 cd ../..
 ```
 
 ### 3. Create the Supabase schema
 
 In your Supabase project's SQL editor (or via the Supabase CLI), run the
-migrations in `supabase/migrations/` **in order**, `001` through `008`.
+migrations in `supabase/migrations/` **in order**, `001` through `009`, and
+configure the private storage buckets described in `supabase/setup_notes.sql`.
 Migration `008_drop_user_id_fk.sql` is required — without it, inserts fail
 with a foreign-key violation because the local user is not a Supabase Auth
-user.
+user. Migration `009_fix_lexical_query_type.sql` repairs the `tsquery` type on
+existing installations.
 
-Then create four **Storage buckets**: `pdfs`, `screenshots`, `raw-media`,
-and `thumbnails`.
+Storage buckets: `pdfs`, `screenshots`, `raw-media`, and `thumbnails`.
 
 ### 4. Configure environment variables
 
-Copy the template and fill in your own values (see the table below for what
-each variable does):
+Use `.env.example` as the inventory. Set backend credentials in
+`apps/backend/.env` and frontend variables in `apps/frontend/.env`:
 
 ```bash
-cp .env.example .env
+cp .env.example apps/backend/.env
 ```
 
 > ⚠️ Never commit a filled-in `.env`. Only `.env.example` (with placeholder
@@ -368,6 +378,9 @@ Defined in `.env.example`. Frontend variables are read by Vite
 | `GEMINI_API_KEY` | Google Gemini API key (synthesis, embeddings, vision, plate naming) |
 | `GROQ_API_KEY` | Groq API key (chat, syllabus, optional Whisper transcription) |
 | `LLM_PROVIDER` | Synthesis provider: `gemini` (default) or `ollama` |
+| `GEMINI_MODEL` | Gemini model for synthesis/vision/clustering (default `gemini-2.5-flash`) |
+| `GEMINI_EMBEDDING_MODEL` | Gemini embedding model (default `gemini-embedding-001`) |
+| `GROQ_MODEL` | Groq model for chat/syllabus (default `openai/gpt-oss-20b`) |
 | `WHISPER_PROVIDER` | Transcription provider: `local` (faster-whisper) or `groq` |
 | `WHISPER_MODEL` | Local Whisper model size, e.g. `medium.en` |
 | `CHROMA_PERSIST_PATH` | Directory where ChromaDB persists vectors on disk |
@@ -403,10 +416,13 @@ pnpm dev
 
 > Note: `pnpm dev` only starts workspaces that define a `dev` script — today
 > that is the frontend. The Python backend is not a pnpm workspace package,
-> so start it separately as shown above. The Chrome extension is currently a
-> scaffold with no runnable entry files (see [Project Status](#project-status)).
+> so start it separately from `apps/backend` (`./venv/Scripts/python main.py`).
+> The Chrome extension is currently a scaffold with no runnable entry files (see
+> [Project Status](#project-status)).
 
-Verify the backend is up:
+Verify the backend is up (`GET http://127.0.0.1:8000/api/health` checks
+database and Chroma readiness, returning HTTP 503 when a dependency is
+unavailable):
 
 ```bash
 curl http://127.0.0.1:8000/api/health
@@ -460,6 +476,7 @@ Schema lives in `supabase/migrations/` and is applied in order:
 | `006_job_tracking.sql` | `job_tracking` — ingestion job status/stages |
 | `007_lexical_search_rpc.sql` | `lexical_search_memories()` Postgres function for full-text search |
 | `008_drop_user_id_fk.sql` | Drops `user_id` FKs to `auth.users` (required for local single-user mode) |
+| `009_fix_lexical_query_type.sql` | Fixes `plainto_tsquery` variable type to `tsquery` on existing installs |
 
 Row Level Security is enabled on every table. Embeddings live outside
 Postgres, in the local ChromaDB store at `CHROMA_PERSIST_PATH`; raw files and
@@ -477,21 +494,37 @@ From the repo root (Turborepo fans out to workspaces that define the script):
 | `pnpm dev` | Start workspace dev servers (frontend today) |
 | `pnpm build` | Build workspaces (`dist/**` outputs) |
 | `pnpm lint` | ESLint across JS/JSX workspaces |
-| `pnpm test` | Workspace test scripts (currently placeholders — see Status) |
+| `pnpm test` | Playwright browser tests (`pnpm --filter frontend exec playwright install chromium` first) |
+| `pnpm test:database` | Isolated PGlite test over migrations `001–009` and lexical search |
 
-Backend quality tools (configured in `apps/backend/pyproject.toml`, enforced
-in CI and via lint-staged):
+Backend quality tools and verification (configured in `apps/backend/pyproject.toml`,
+enforced in CI and via lint-staged):
 
 ```bash
 black apps/backend
 isort apps/backend
 flake8 apps/backend
-pytest apps/backend   # test_rag.py
+./venv/Scripts/python -m pytest -q   # run from apps/backend
 ```
 
-CI (`.github/workflows/ci.yml`) runs on pull requests to `main`: Node 18 +
-pnpm 8, Python 3.11, JS lint, Black/isort/flake8 checks, and `pnpm turbo run
-test`.
+Install with `security-constraints.txt` to retain the audited dependency floors.
+Run `python audit_runtime.py` from `apps/backend` to audit its declared runtime
+dependency closure. Known unpatched Chroma advisories currently keep that gate
+failing; the audit does not ignore them.
+
+Embedding collections record their model. If an existing populated collection
+predates that metadata or uses a different model, stop the backend, run
+`python reindex_embeddings.py` to review the plan, then add `--apply` to build
+the replacement index. The old collection is retained as a backup. Restart the
+backend after the migration.
+
+Browser tests use controlled API fixtures; backend tests use isolated provider
+and database boundaries plus real ephemeral Chroma collections. These checks do
+not establish live provider availability or successful Supabase migrations.
+
+CI (`.github/workflows/ci.yml`) runs on pull requests to `main`: Node 22 /
+pnpm, Python 3.11+, JS lint/build, Black/isort/flake8, pytest, Playwright E2E,
+PGlite DB checks, and dependency audits.
 
 ---
 
@@ -501,6 +534,9 @@ Cortex is an actively developed personal project. Honest state of the pieces:
 
 - ✅ **Frontend, backend, ingestion pipeline, search, chat, graph, plates and
   syllabus** are implemented and wired end to end.
+- ✅ **Regression & database test suites** cover backend API/pipeline/RAG/media
+  streaming (`pytest`), browser workflows (Playwright), and Postgres migrations
+  `001–009` (PGlite). See [AUDIT_REPORT.md](AUDIT_REPORT.md).
 - 🚧 **Chrome extension is a scaffold only.** `apps/extension/` contains a
   Manifest V3 `manifest.json` and package metadata, but the entry files it
   references (`index.html`, `src/background.js`) do not exist yet, so it
@@ -508,8 +544,6 @@ Cortex is an actively developed personal project. Honest state of the pieces:
 - 🚧 **Auth is bypassed** for local single-user use (hardcoded local user on
   both sides). Multi-user Supabase JWT auth was removed; re-adding it is
   future work. Do not deploy the backend publicly in this state.
-- 🚧 **Tests are minimal.** Frontend/extension `test` scripts are placeholders
-  that echo "No tests configured"; the backend has a single `test_rag.py`.
 - 🚧 **No deployment config** is included — Cortex is meant to run locally.
 
 ---

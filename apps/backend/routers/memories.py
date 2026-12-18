@@ -1,4 +1,6 @@
 import logging
+from typing import Optional
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -65,6 +67,8 @@ async def get_memories(
     user_id: str = Depends(get_current_user),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    content_type: Optional[str] = None,
+    plate_id: Optional[UUID] = None,
 ):
     if not user_id:
         raise HTTPException(status_code=401, detail="Unauthorized")
@@ -74,19 +78,32 @@ async def get_memories(
         raise HTTPException(status_code=500, detail="Supabase client not configured")
 
     # Only cache the first page; deeper pages are cheap to re-query.
-    cache_key = f"memories:{user_id}:{limit}:{offset}" if offset == 0 else None
+    cache_key = (
+        f"memories:{user_id}:{limit}:{offset}:{content_type}:{plate_id}"
+        if offset == 0
+        else None
+    )
     if cache_key:
         cached_data = await cache_service.get(cache_key)
         if cached_data:
             return {"results": cached_data}
 
+    query = supabase.table("user_memories").select("*").eq("user_id", user_id)
+    if content_type:
+        query = query.eq("content_type", content_type)
+    if plate_id:
+        links = (
+            supabase.table("memory_plates")
+            .select("memory_id")
+            .eq("plate_id", str(plate_id))
+            .execute()
+        )
+        ids = [row["memory_id"] for row in links.data or []]
+        if not ids:
+            return {"results": []}
+        query = query.in_("id", ids)
     res = (
-        supabase.table("user_memories")
-        .select("*")
-        .eq("user_id", user_id)
-        .order("created_at", desc=True)
-        .range(offset, offset + limit - 1)
-        .execute()
+        query.order("created_at", desc=True).range(offset, offset + limit - 1).execute()
     )
 
     results = [await _enrich_memory(supabase, row) for row in (res.data or [])]
@@ -98,7 +115,8 @@ async def get_memories(
 
 
 @router.get("/{memory_id}")
-async def get_memory(memory_id: str, user_id: str = Depends(get_current_user)):
+async def get_memory(memory_id: UUID, user_id: str = Depends(get_current_user)):
+    memory_id = str(memory_id)
     if not user_id:
         raise HTTPException(status_code=401, detail="Unauthorized")
 

@@ -9,6 +9,8 @@ import { Toast } from '../components/ui/Toast'
 import { cn } from '../lib/utils'
 import { MemoryDetailPanel } from '../components/MemoryDetailPanel'
 import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { api } from '../lib/api'
 
 export function SearchPage() {
   const {
@@ -25,6 +27,12 @@ export function SearchPage() {
 
   const [activeMemoryId, setActiveMemoryId] = useState(null)
   const [toastError, setToastError] = useState(null)
+  const { data: activeMemory } = useQuery({
+    queryKey: ['memory', activeMemoryId],
+    queryFn: async () =>
+      (await api.get(`/api/memories/${activeMemoryId}`)).data,
+    enabled: !!activeMemoryId,
+  })
 
   useEffect(() => {
     if (error) {
@@ -228,7 +236,7 @@ export function SearchPage() {
 
       <MemoryDetailPanel
         open={!!activeMemoryId}
-        memory={results.find((m) => m.id === activeMemoryId) || null}
+        memory={activeMemory || null}
         onClose={() => setActiveMemoryId(null)}
       />
     </div>

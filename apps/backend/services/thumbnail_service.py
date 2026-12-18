@@ -27,7 +27,7 @@ class ThumbnailService:
 
         mem_res = (
             self.supabase.table("user_memories")
-            .select("user_id, storage_path")
+            .select("user_id, storage_path, thumbnail_storage_path")
             .eq("id", memory_id)
             .execute()
         )
@@ -36,6 +36,10 @@ class ThumbnailService:
             return None
 
         mem_data = mem_res.data[0]
+        if content_type == "web_page":
+            # URL ingestion already stores the page's optional preview image.
+            # Web pages have no source binary from which to render a thumbnail.
+            return mem_data.get("thumbnail_storage_path")
         user_id = mem_data.get("user_id")
         storage_path = mem_data.get("storage_path")
 

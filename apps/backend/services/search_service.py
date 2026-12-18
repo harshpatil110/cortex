@@ -78,10 +78,8 @@ class SearchService:
                 lambda: supabase.rpc("lexical_search_memories", rpc_params).execute()
             )
         except Exception as e:
-            logger.warning(
-                f"Lexical search RPC unavailable, degrading to empty results: {e}"
-            )
-            return [], 0
+            logger.warning(f"Lexical search RPC unavailable: {e}")
+            raise RuntimeError("Keyword search is unavailable") from e
 
         rows = res.data or []
 
@@ -306,6 +304,8 @@ class SearchService:
         results = await asyncio.gather(
             lexical_task, semantic_task, return_exceptions=True
         )
+        if all(isinstance(result, BaseException) for result in results):
+            raise RuntimeError("Search providers are unavailable")
 
         # Gracefully degrade: if one method fails, use the other
         if isinstance(results[0], BaseException):

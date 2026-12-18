@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 
 try:
-    import google.generativeai as genai
+    from services.gemini_client import GeminiModel
 
     GENAI_AVAILABLE = True
 except ImportError:
@@ -25,8 +25,7 @@ class ClusteringService:
         self.api_key = os.getenv("GEMINI_API_KEY")
         self.model: Any = None
         if GENAI_AVAILABLE and self.api_key:
-            genai.configure(api_key=self.api_key)
-            self.model = genai.GenerativeModel("gemini-1.5-flash")
+            self.model = GeminiModel(self.api_key)
         else:
             self.model = None
 

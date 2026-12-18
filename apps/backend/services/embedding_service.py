@@ -7,7 +7,7 @@ from typing import Any
 import chromadb
 
 try:
-    import google.generativeai as genai
+    from services.gemini_client import GeminiModel
 
     GENAI_AVAILABLE = True
 except ImportError:
@@ -15,6 +15,7 @@ except ImportError:
 
 
 CHROMA_PERSIST_PATH = os.getenv("CHROMA_PERSIST_PATH", "./chroma_data")
+EMBEDDING_MODEL = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001")
 
 logger = logging.getLogger(__name__)
 
@@ -24,29 +25,44 @@ class EmbeddingService:
         self.chroma_client = chromadb.PersistentClient(path=CHROMA_PERSIST_PATH)
 
         self.collection = self.chroma_client.get_or_create_collection(
-            name="mnemonic_memories", metadata={"hnsw:space": "cosine"}
+            name="mnemonic_memories",
+            metadata={"hnsw:space": "cosine", "embedding_model": EMBEDDING_MODEL},
         )
+        if self.collection.count() == 0:
+            self.collection.modify(
+                metadata={
+                    **{
+                        key: value
+                        for key, value in (self.collection.metadata or {}).items()
+                        if not key.startswith("hnsw:")
+                    },
+                    "embedding_model": EMBEDDING_MODEL,
+                }
+            )
 
         self.api_key = os.getenv("GEMINI_API_KEY")
         if GENAI_AVAILABLE and self.api_key:
-            genai.configure(api_key=self.api_key)
+            self.model = GeminiModel(self.api_key)
         else:
             logger.warning(
-                "Gemini API is not configured or google-generativeai not installed."
+                "Gemini API is not configured or google-genai not installed."
             )
 
     async def embed_text(self, text: str) -> list[float]:
         """Generates a single vector embedding using Gemini API."""
+        self.ensure_model_compatible()
         if not GENAI_AVAILABLE or not self.api_key:
             raise RuntimeError("Gemini API is not available for embedding.")
 
-        def _call_embed():
-            response = genai.embed_content(
-                model="models/gemini-embedding-2", content=text
-            )
-            return response["embedding"]
+        return await self.model.embed_text(text)
 
-        return await asyncio.to_thread(_call_embed)
+    def ensure_model_compatible(self):
+        metadata = self.collection.metadata or {}
+        if metadata.get("embedding_model") != EMBEDDING_MODEL:
+            raise RuntimeError(
+                "Vector index uses an unknown or different embedding model. "
+                "Run reindex_embeddings.py --apply to rebuild it before searching."
+            )
 
     async def upsert_memory(
         self, memory_id: str, embedding_text: str, metadata: dict
@@ -56,6 +72,7 @@ class EmbeddingService:
         from utils.supabase_client import get_supabase_client
 
         supabase = get_supabase_client()
+        self.ensure_model_compatible()
 
         max_retries = 3
         for attempt in range(max_retries + 1):

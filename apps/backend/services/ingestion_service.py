@@ -41,6 +41,14 @@ def update_job_stage(
 
 
 async def process_memory(job_id: str, memory_id: str, content_type: str):
+    # Media decoders, OCR, and the synchronous storage SDK must never occupy
+    # the API event loop while the browser is polling job status.
+    await asyncio.to_thread(
+        lambda: asyncio.run(_process_memory(job_id, memory_id, content_type))
+    )
+
+
+async def _process_memory(job_id: str, memory_id: str, content_type: str):
     """
     FastAPI BackgroundTask orchestrator.
 

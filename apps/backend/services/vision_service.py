@@ -8,7 +8,7 @@ from PIL import Image
 logger = logging.getLogger(__name__)
 
 try:
-    import google.generativeai as genai
+    from services.gemini_client import GeminiModel
 
     GENAI_AVAILABLE = True
 except ImportError:
@@ -20,11 +20,10 @@ class VisionService:
         self.api_key = os.getenv("GEMINI_API_KEY")
         self.model: Any = None
         if GENAI_AVAILABLE and self.api_key:
-            genai.configure(api_key=self.api_key)
-            self.model = genai.GenerativeModel("gemini-1.5-flash")
+            self.model = GeminiModel(self.api_key)
         else:
             if not GENAI_AVAILABLE:
-                logger.error("google-generativeai package not installed.")
+                logger.error("google-genai package not installed.")
             elif not self.api_key:
                 logger.error("GEMINI_API_KEY is not set.")
 

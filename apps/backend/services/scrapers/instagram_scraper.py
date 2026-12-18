@@ -1,12 +1,15 @@
+import asyncio
 import logging
 import os
 import re
 from typing import Any, Dict
+from urllib.parse import urlsplit
 
 import yt_dlp
 from playwright.async_api import async_playwright
 
 from services.scrapers.base_scraper import BaseScraper
+from utils.safe_fetch import safe_get
 
 logger = logging.getLogger(__name__)
 
@@ -26,8 +29,15 @@ class InstagramScraper(BaseScraper):
         return proxy
 
     async def scrape(self, url: str) -> Dict[str, Any]:
-        if not re.search(r"instagram\.com/(?:reel|p)/", url):
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname not in {"instagram.com", "www.instagram.com"}
+            or parsed.username
+            or not re.fullmatch(r"/(?:reel|p)/[A-Za-z0-9_-]+/?", parsed.path)
+        ):
             raise ValueError("Invalid Instagram URL")
+        url = f"https://www.instagram.com{parsed.path}"
 
         proxy_url = self._get_next_proxy()
 
@@ -41,22 +51,24 @@ class InstagramScraper(BaseScraper):
         if proxy_url:
             ydl_opts["proxy"] = proxy_url
 
-        try:
+        def extract():
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=False)
+                return ydl.extract_info(url, download=False)
 
-                uploader = info.get("uploader_id") or info.get("uploader")
-                return {
-                    "mp4_url": info.get("url"),
-                    "thumbnail_url": info.get("thumbnail"),
-                    "webpage_url": info.get("webpage_url", url),
-                    "description": info.get("description", ""),
-                    "creator_metadata": {
-                        "handle": f"@{uploader}",
-                        "platform": "instagram",
-                        "profile_url": f"https://instagram.com/{uploader}",
-                    },
-                }
+        try:
+            info = await asyncio.to_thread(extract)
+            uploader = info.get("uploader_id") or info.get("uploader")
+            return {
+                "mp4_url": info.get("url"),
+                "thumbnail_url": info.get("thumbnail"),
+                "webpage_url": info.get("webpage_url", url),
+                "description": info.get("description", ""),
+                "creator_metadata": {
+                    "handle": f"@{uploader}",
+                    "platform": "instagram",
+                    "profile_url": f"https://instagram.com/{uploader}",
+                },
+            }
         except yt_dlp.utils.DownloadError as e:
             error_msg = str(e).lower()
             if "private" in error_msg:
@@ -84,7 +96,25 @@ class InstagramScraper(BaseScraper):
                 if request.resource_type == "media" or ".mp4" in request.url:
                     if not mp4_url:
                         mp4_url = request.url
-                await route.continue_()
+                try:
+                    response = await safe_get(request.url)
+                    headers = {
+                        k: v
+                        for k, v in response.headers.items()
+                        if k.lower()
+                        not in {
+                            "content-encoding",
+                            "content-length",
+                            "transfer-encoding",
+                        }
+                    }
+                    await route.fulfill(
+                        status=response.status_code,
+                        headers=headers,
+                        body=response.content,
+                    )
+                except Exception:
+                    await route.abort()
 
             await page.route("**/*", handle_request)
 

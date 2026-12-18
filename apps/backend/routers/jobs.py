@@ -19,6 +19,7 @@ async def stream_job_status(job_id: UUID, user_id: str = Depends(get_current_use
         raise HTTPException(status_code=500, detail="Supabase client not configured")
 
     async def event_generator():
+        transient_errors = 0
         while True:
             try:
                 res = await asyncio.to_thread(
@@ -27,7 +28,12 @@ async def stream_job_status(job_id: UUID, user_id: str = Depends(get_current_use
                     .eq("id", job_id)
                     .execute()
                 )
+                transient_errors = 0
             except Exception:
+                transient_errors += 1
+                if transient_errors < 5:
+                    await asyncio.sleep(1.5)
+                    continue
                 error_job = JobStatus(
                     id=job_id, status="FAILED", error_message="Database error"
                 )

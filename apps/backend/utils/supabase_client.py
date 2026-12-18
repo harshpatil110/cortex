@@ -1,6 +1,7 @@
 import os
 
-from supabase import Client, create_client
+import httpx
+from supabase import Client, ClientOptions, create_client
 
 _supabase_client = None
 
@@ -16,7 +17,11 @@ def get_supabase_client() -> Client | None:
     )
 
     if SUPABASE_URL and SUPABASE_KEY:
-        _supabase_client = create_client(SUPABASE_URL, SUPABASE_KEY)
+        _supabase_client = create_client(
+            SUPABASE_URL,
+            SUPABASE_KEY,
+            options=ClientOptions(httpx_client=httpx.Client(http2=False)),
+        )
         return _supabase_client
 
     return None

@@ -6,7 +6,9 @@ const AuthContext = createContext()
 // Must match the backend's hardcoded user ID (a valid UUID for the DB schema)
 // (see apps/backend/middleware/auth.py).
 const LOCAL_USER = {
-  id: '00000000-0000-0000-0000-000000000000',
+  id:
+    import.meta.env.VITE_LOCAL_USER_ID ||
+    '00000000-0000-0000-0000-000000000000',
   email: 'admin@cortex.local',
 }
 const LOCAL_SESSION = { access_token: 'dummy-token' }

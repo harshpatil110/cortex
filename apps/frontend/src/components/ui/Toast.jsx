@@ -9,6 +9,7 @@ export function Toast({ message, type = 'default', className, onClose }) {
 
   return (
     <div
+      role={type === 'error' ? 'alert' : 'status'}
       className={cn(
         'pointer-events-auto flex w-full max-w-md rounded-sm shadow-sm border p-4',
         types[type],

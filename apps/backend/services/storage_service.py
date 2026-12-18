@@ -5,10 +5,11 @@ import uuid
 from io import BufferedReader
 from typing import Dict
 
+import httpx
 import magic
 from fastapi import HTTPException, UploadFile
 from slugify import slugify
-from supabase import Client, create_client
+from supabase import Client, ClientOptions, create_client
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +20,13 @@ SUPABASE_KEY = os.getenv(
 )
 
 supabase: Client | None = (
-    create_client(SUPABASE_URL, SUPABASE_KEY) if SUPABASE_URL and SUPABASE_KEY else None
+    create_client(
+        SUPABASE_URL,
+        SUPABASE_KEY,
+        options=ClientOptions(httpx_client=httpx.Client(http2=False)),
+    )
+    if SUPABASE_URL and SUPABASE_KEY
+    else None
 )
 
 ALLOWED_MIMES = {

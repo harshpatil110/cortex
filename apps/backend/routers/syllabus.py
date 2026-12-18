@@ -1,6 +1,7 @@
 from typing import List
 from uuid import UUID
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -25,8 +26,14 @@ async def generate_syllabus(
             user_id, [str(i) for i in req.memory_ids], req.topic_title
         )
         return {"status": "success", "data": res}
+    except httpx.RequestError:
+        raise
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail="Invalid syllabus resources") from e
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(
+            status_code=503, detail="Syllabus generation is unavailable"
+        ) from e
 
 
 @router.get("/api/syllabus")
@@ -40,5 +47,7 @@ async def get_syllabus(syllabus_id: UUID, user_id: str = Depends(get_current_use
     try:
         res = await syllabus_service.get_syllabus(user_id, str(syllabus_id))
         return {"status": "success", "data": res}
+    except httpx.RequestError:
+        raise
     except Exception as e:
         raise HTTPException(status_code=404, detail="Syllabus not found") from e

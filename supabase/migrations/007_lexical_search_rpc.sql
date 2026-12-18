@@ -30,7 +30,7 @@ RETURNS TABLE (
 LANGUAGE plpgsql
 AS $$
 DECLARE
-    search_tsv tsvector := plainto_tsquery('english', query_text);
+    search_tsv tsquery := plainto_tsquery('english', query_text);
     v_total BIGINT;
 BEGIN
     SELECT COUNT(*)

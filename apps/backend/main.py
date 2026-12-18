@@ -6,6 +6,8 @@ import os
 import sys
 from contextlib import asynccontextmanager
 
+import httpx
+
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
@@ -147,6 +149,18 @@ async def generic_exception_handler(request: Request, exc: Exception):
             # Never leak internal details (paths, SQL, library internals)
             # to clients; they are in the server log above.
             "message": "An unexpected error occurred.",
+        },
+    )
+
+
+@app.exception_handler(httpx.RequestError)
+async def upstream_connection_error(request: Request, exc: httpx.RequestError):
+    logger.warning("A required upstream connection failed: %s", type(exc).__name__)
+    return JSONResponse(
+        status_code=503,
+        content={
+            "error": "SERVICE_UNAVAILABLE",
+            "message": "A required service is unavailable.",
         },
     )
 

@@ -3,6 +3,8 @@
 import asyncio
 import ipaddress
 import socket
+from contextlib import asynccontextmanager
+from pathlib import Path
 from urllib.parse import urljoin
 
 import httpx
@@ -35,20 +37,25 @@ async def validate_public_url(url: str) -> tuple[httpx.URL, str]:
     return parsed, ips[0]
 
 
-async def safe_get(url: str, max_bytes: int = 10 * 1024 * 1024) -> httpx.Response:
-    """Connect to the validated IP, retaining Host and TLS certificate checks.
-
-    A fresh validation is required on every redirect. Environment proxies are
-    disabled so they cannot bypass the pinned destination. Limits apply to the
-    decompressed body as it is streamed, including responses without a length.
-    """
-    async with httpx.AsyncClient(timeout=20, trust_env=False) as client:
+@asynccontextmanager
+async def _public_response(url: str):
+    """Keep a DNS-pinned response open while its caller consumes the body."""
+    # Different domains may share an IP. Do not reuse a TLS connection whose
+    # certificate was checked for a previous domain's SNI name.
+    async with httpx.AsyncClient(
+        timeout=20,
+        trust_env=False,
+        limits=httpx.Limits(max_keepalive_connections=0),
+    ) as client:
         for _ in range(6):
             parsed, ip = await validate_public_url(url)
             async with client.stream(
                 "GET",
                 parsed.copy_with(host=ip),
-                headers={"Host": parsed.netloc.decode("ascii")},
+                headers={
+                    "Host": parsed.netloc.decode("ascii"),
+                    "Accept-Encoding": "identity",
+                },
                 extensions={"sni_hostname": parsed.host},
             ) as response:
                 if response.status_code in {301, 302, 303, 307, 308}:
@@ -57,18 +64,61 @@ async def safe_get(url: str, max_bytes: int = 10 * 1024 * 1024) -> httpx.Respons
                         raise ValueError("Redirect is missing its destination")
                     url = urljoin(str(parsed), location)
                     continue
-                body = bytearray()
-                async for chunk in response.aiter_bytes():
-                    if len(body) + len(chunk) > max_bytes:
-                        raise ValueError("Downloaded content exceeds size limit")
-                    body.extend(chunk)
-                headers = dict(response.headers)
-                headers.pop("content-encoding", None)
-                headers.pop("content-length", None)
-                return httpx.Response(
-                    response.status_code,
-                    headers=headers,
-                    content=bytes(body),
-                    request=httpx.Request("GET", parsed),
-                )
+                yield response, parsed
+                return
     raise ValueError("Too many redirects")
+
+
+async def _bounded_chunks(response: httpx.Response, max_bytes: int):
+    # Avoid a compressed chunk expanding in the decoder before the byte limit
+    # can be enforced. Public fetches explicitly request an identity response.
+    if response.headers.get("content-encoding", "identity").lower() not in {
+        "identity",
+        "",
+    }:
+        raise ValueError("Compressed downloads are not supported")
+    received = 0
+    async for chunk in response.aiter_bytes(chunk_size=64 * 1024):
+        received += len(chunk)
+        if received > max_bytes:
+            raise ValueError("Downloaded content exceeds size limit")
+        yield chunk
+
+
+async def safe_get(url: str, max_bytes: int = 10 * 1024 * 1024) -> httpx.Response:
+    """Buffer a small public response, bounding its decompressed body size."""
+    async with _public_response(url) as (response, parsed):
+        body = bytearray()
+        async for chunk in _bounded_chunks(response, max_bytes):
+            body.extend(chunk)
+        headers = dict(response.headers)
+        headers.pop("content-encoding", None)
+        headers.pop("content-length", None)
+        return httpx.Response(
+            response.status_code,
+            headers=headers,
+            content=bytes(body),
+            request=httpx.Request("GET", parsed),
+        )
+
+
+async def safe_download(url: str, destination, max_bytes: int) -> Path:
+    """Stream public media to a new file; remove partial output on any failure.
+
+    DNS, redirects, Host/SNI and TLS checks are shared with safe_get. The file
+    is exclusively created so a failed download never replaces existing data.
+    """
+    destination = Path(destination)
+    created = False
+    try:
+        async with _public_response(url) as (response, _):
+            response.raise_for_status()
+            with destination.open("xb", buffering=0) as output:
+                created = True
+                async for chunk in _bounded_chunks(response, max_bytes):
+                    output.write(chunk)
+        return destination
+    except BaseException:
+        if created:
+            destination.unlink(missing_ok=True)
+        raise

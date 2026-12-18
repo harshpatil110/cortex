@@ -2,6 +2,7 @@ import logging
 from typing import Any, Dict, List, cast
 from uuid import UUID
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 
 from middleware.auth import get_current_user
@@ -55,6 +56,8 @@ async def list_plates(user_id: str = Depends(get_current_user)):
             plate["item_count"] = counts.get(str(plate["id"]), 0)
 
         return {"data": plates}
+    except httpx.RequestError:
+        raise
     except Exception as e:
         logger.error(f"Failed to list plates for user {user_id}: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to list plates: {str(e)}")
@@ -96,6 +99,8 @@ async def get_plate(plate_id: UUID, user_id: str = Depends(get_current_user)):
 
         return plate
     except HTTPException:
+        raise
+    except httpx.RequestError:
         raise
     except Exception as e:
         logger.error(f"Failed to get plate {plate_id}: {e}")
